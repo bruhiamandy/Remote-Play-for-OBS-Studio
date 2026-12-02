@@ -49,7 +49,7 @@ set(psn_client "${CMAKE_MATCH_1}")
 configure_file(cmake/psn-client.h.in psn-client.h @ONLY)
 
 add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.cpp
-  src/obs-profile.cpp src/recorder.cpp src/vsr.cpp src/psn.cpp src/prompt.rc)
+  src/obs-profile.cpp src/vsr.cpp src/psn.cpp src/prompt.rc)
 set_target_properties(obs-ps5-remoteplay PROPERTIES PREFIX "")
 target_compile_features(obs-ps5-remoteplay PRIVATE cxx_std_20)
 target_compile_definitions(obs-ps5-remoteplay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -57,7 +57,7 @@ target_include_directories(obs-ps5-remoteplay SYSTEM PRIVATE
   "${OBS_SOURCE}/libobs" "${OBS_SOURCE}/frontend/api" "${CMAKE_CURRENT_BINARY_DIR}" "${FFMPEG_ROOT}/include")
 target_link_libraries(obs-ps5-remoteplay PRIVATE chiaki-lib
   "${OBS_ROOT}/bin/64bit/obs.dll" "${OBS_ROOT}/bin/64bit/obs-frontend-api.dll"
-  "${FFMPEG_ROOT}/lib/avcodec.lib" "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/swscale.lib" "${FFMPEG_ROOT}/lib/avformat.lib"
+  "${FFMPEG_ROOT}/lib/avcodec.lib" "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/swscale.lib"
   shell32 crypt32 ws2_32)
 if(MINGW)
   target_compile_options(obs-ps5-remoteplay PRIVATE -Wall -Wextra -Wpedantic)
@@ -103,19 +103,5 @@ if(BUILD_TESTING)
     "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/swscale.lib")
   add_test(NAME vsr-missing-runtime COMMAND vsr-bridge-smoke)
   set_tests_properties(vsr-missing-runtime PROPERTIES ENVIRONMENT "REMOTEREC_VSR_ADAPTER="
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OBS_ROOT}/bin/64bit" TIMEOUT 20)
-endif()
-
-if(BUILD_TESTING AND EXISTS "${FFMPEG_ROOT}/bin/ffmpeg.exe")
-  add_executable(recorder-smoke tests/recorder.cpp src/recorder.cpp)
-  target_compile_features(recorder-smoke PRIVATE cxx_std_20)
-  target_include_directories(recorder-smoke SYSTEM PRIVATE
-    "${FFMPEG_ROOT}/include" "${CHIAKI_SOURCE}/lib/include" "${CMAKE_CURRENT_BINARY_DIR}/chiaki/lib/include")
-  target_link_libraries(recorder-smoke PRIVATE
-    "${FFMPEG_ROOT}/lib/avcodec.lib" "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/avformat.lib")
-  add_test(NAME recorder-smoke COMMAND "${CMAKE_COMMAND}"
-    "-Dffmpeg=${FFMPEG_ROOT}/bin/ffmpeg.exe" "-Dprogram=$<TARGET_FILE:recorder-smoke>"
-    -P "${PROJECT_SOURCE_DIR}/tests/record-fixture.cmake")
-  set_tests_properties(recorder-smoke PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OBS_ROOT}/bin/64bit" TIMEOUT 20)
 endif()

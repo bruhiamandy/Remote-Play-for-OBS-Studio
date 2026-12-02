@@ -35,8 +35,6 @@ public:
 	std::string status();
 	Phase phase() const { return phase_; }
 	static bool paired(const std::string &profile);
-	bool recording() { return media_.recorder.active(); }
-	void toggle_recording(const std::string &path);
 	void set_vsr(unsigned height, unsigned quality) { media_.set_vsr(height, quality); }
 	std::vector<std::pair<std::string, std::string>> discovered();
 

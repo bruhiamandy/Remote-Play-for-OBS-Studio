@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace obs_profile {
@@ -87,9 +88,4 @@ int streaming_bitrate_kbps()
 	return to_kbps(obs_data_get_double(settings.get(), "bitrate"), bitrate_units(encoder));
 }
 
-std::string recording_directory()
-{
-	std::unique_ptr<char, decltype(&bfree)> path(obs_frontend_get_current_record_output_path(), bfree);
-	return path ? path.get() : "";
-}
 }

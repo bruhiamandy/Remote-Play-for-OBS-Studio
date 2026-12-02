@@ -223,10 +223,6 @@ void refresh(obs_properties_t *properties, Source &source, obs_data_t *settings)
 	obs_property_set_enabled(obs_properties_get(properties, "discover_again"), idle);
 	obs_property_set_enabled(obs_properties_get(properties, "pair_again"), idle && !stream.address.empty());
 	obs_property_set_enabled(obs_properties_get(properties, "wake"), step == Step::connect);
-	auto *record = obs_properties_get(properties, "record_original");
-	const bool recording = source.session.recording();
-	obs_property_set_description(record, recording ? "Stop original recording" : "Start original recording");
-	obs_property_set_enabled(record, recording || source.session.phase() == Phase::connecting);
 	const auto status = source.prompt_error.empty() ? source.session.status() : source.prompt_error;
 	obs_property_set_description(obs_properties_get(properties, "status"), status.c_str());
 }
@@ -250,12 +246,7 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 	auto stream = stream_settings(source, settings);
 	const std::string_view button = obs_property_name(property);
 	source.prompt_error.clear();
-	if (button == "record_original") {
-		std::string folder = obs_data_get_string(settings, "record_folder");
-		if (!source.session.recording() && folder.empty())
-			folder = obs_profile::recording_directory();
-		source.session.toggle_recording(folder);
-	} else if (button == "wake") {
+	if (button == "wake") {
 		source.session.command(Action::wake, stream);
 	} else if (button == "discover_again") {
 		source.session.command(Action::scan);
@@ -351,12 +342,6 @@ obs_properties_t *properties(void *user)
 	obs_property_set_modified_callback2(obs_properties_add_bool(advanced, "allow_psn", "Allow PSN connection away from LAN"),
 					   changed, user);
 	obs_properties_add_text(advanced, "psn_console", "PSN console name (if multiple PS5s)", OBS_TEXT_DEFAULT);
-	auto *folder = obs_properties_add_path(advanced, "record_folder", "Original MKV folder override",
-					     OBS_PATH_DIRECTORY, nullptr, nullptr);
-	obs_property_set_long_description(folder, "Leave blank to use the current OBS recording folder.");
-	obs_properties_add_button2(advanced, "record_original", "Start original recording", click, user);
-	obs_properties_add_text(advanced, "record_help",
-		"Original received Remote Play video and audio. Excludes RTX enhancement and OBS overlays.", OBS_TEXT_INFO);
 	obs_properties_add_group(list, "advanced_settings", "Advanced settings", OBS_GROUP_NORMAL, advanced);
 
 	if (user) {

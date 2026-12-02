@@ -26,10 +26,9 @@ bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, 
 	decoder_.codec_context->flags |= AV_CODEC_FLAG_LOW_DELAY;
 	chiaki_opus_decoder_init(&opus_, log);
 	chiaki_opus_decoder_set_cb(&opus_, audio_format, audio_frame, this);
-	chiaki_opus_decoder_get_sink(&opus_, &opus_sink_);
-	ChiakiAudioSink sink{this, opus_header, opus_packet};
+	ChiakiAudioSink sink{};
+	chiaki_opus_decoder_get_sink(&opus_, &sink);
 	chiaki_session_set_audio_sink(&session, &sink);
-	recorder.begin_stream(profile.codec, profile.max_fps);
 	chiaki_session_set_video_sample_cb(&session, video, this);
 	width = height = output_width = output_height = 0;
 	presentation_drops = processing_us = queue_us = 0;
@@ -67,7 +66,6 @@ void Media::stop()
 		presentation_.join();
 	chiaki_opus_decoder_fini(&opus_);
 	chiaki_ffmpeg_decoder_fini(&decoder_);
-	recorder.end_stream();
 	initialized_ = false;
 }
 
@@ -80,7 +78,6 @@ bool Media::video(uint8_t *data, size_t size, int32_t lost, bool recovered, void
 		media.lost_frames += static_cast<uint64_t>(lost);
 		media.waiting_for_key = true;
 	}
-	media.recorder.video(data, size, media.video_arrival_, lost > 0 || recovered);
 	const bool accepted = chiaki_ffmpeg_decoder_video_sample_cb(data, size, lost, recovered, &media.decoder_);
 	if (!accepted) {
 		++media.damaged_frames;
@@ -112,7 +109,6 @@ void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
 		return;
 	}
 	media.waiting_for_key = false;
-	media.recorder.video_format(frame->width, frame->height);
 	const auto pts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
 	const auto received = std::find_if(media.packet_stamps_.begin(), media.packet_stamps_.end(),
 					   [pts](const auto &packet) { return packet.pts == pts && packet.arrival; });
@@ -260,23 +256,6 @@ void Media::submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode
 	av_frame_free(&frame);
 }
 
-void Media::opus_header(ChiakiAudioHeader *header, void *user)
-{
-	auto &media = *static_cast<Media *>(user);
-	media.recorder.audio_format(header->rate, header->channels, header->frame_size);
-	media.opus_sink_.header_cb(header, media.opus_sink_.user);
-}
-
-void Media::opus_packet(uint8_t *data, size_t size, void *user)
-{
-	auto &media = *static_cast<Media *>(user);
-	media.encoded_audio_ = data;
-	media.encoded_audio_size_ = size;
-	media.opus_sink_.frame_cb(data, size, media.opus_sink_.user);
-	media.encoded_audio_ = nullptr;
-	media.encoded_audio_size_ = 0;
-}
-
 void Media::audio_format(uint32_t channels, uint32_t rate, void *user)
 {
 	auto &media = *static_cast<Media *>(user);
@@ -302,7 +281,6 @@ void Media::audio_frame(int16_t *data, size_t samples, void *user)
 		media.audio_samples_ = 0;
 	}
 	media.audio_samples_ += samples;
-	media.recorder.audio(media.encoded_audio_, media.encoded_audio_size_, stamp);
 
 	obs_source_audio output{};
 	output.data[0] = reinterpret_cast<const uint8_t *>(data);
