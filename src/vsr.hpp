@@ -17,6 +17,7 @@ enum class VsrState {
 };
 
 const char *vsr_status(VsrState state);
+bool vsr_components_present();
 
 class Vsr {
 public:

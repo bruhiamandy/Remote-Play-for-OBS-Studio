@@ -91,7 +91,8 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:obs-ps5-remoteplay>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(remote-play-smoke PROPERTIES ENVIRONMENT_MODIFICATION
     "PATH=path_list_prepend:${OBS_ROOT}/bin/64bit")
-  set_tests_properties(remote-play-smoke PROPERTIES TIMEOUT 20)
+  set_tests_properties(remote-play-smoke PROPERTIES
+    ENVIRONMENT "REMOTEREC_VSR_ADAPTER=;REMOTEREC_VSR_RUNTIME=" TIMEOUT 20)
 endif()
 
 if(BUILD_TESTING)

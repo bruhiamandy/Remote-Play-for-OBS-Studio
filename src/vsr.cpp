@@ -19,6 +19,16 @@ std::wstring environment(const wchar_t *name)
 	return value;
 }
 
+VsrState check_components(const std::filesystem::path &adapter, const std::filesystem::path &runtime)
+{
+	std::error_code error;
+	if (!adapter.is_absolute() || !std::filesystem::is_regular_file(adapter, error))
+		return VsrState::adapter_missing;
+	if (!runtime.is_absolute() || !std::filesystem::is_regular_file(runtime / L"nvngx_vsr.dll", error))
+		return VsrState::runtime_missing;
+	return VsrState::waiting;
+}
+
 VsrState translate(int result)
 {
 	switch (result) {
@@ -32,6 +42,12 @@ VsrState translate(int result)
 	default: return VsrState::evaluation_failed;
 	}
 }
+}
+
+bool vsr_components_present()
+{
+	return check_components(environment(L"REMOTEREC_VSR_ADAPTER"),
+				environment(L"REMOTEREC_VSR_RUNTIME")) == VsrState::waiting;
 }
 
 const char *vsr_status(VsrState state)
@@ -73,12 +89,10 @@ void Vsr::reset()
 VsrState Vsr::start()
 {
 	const std::filesystem::path adapter(environment(L"REMOTEREC_VSR_ADAPTER"));
-	if (!adapter.is_absolute())
-		return VsrState::adapter_missing;
-
-	const auto runtime = environment(L"REMOTEREC_VSR_RUNTIME");
-	if (runtime.empty())
-		return VsrState::runtime_missing;
+	const std::filesystem::path runtime(environment(L"REMOTEREC_VSR_RUNTIME"));
+	const auto availability = check_components(adapter, runtime);
+	if (availability != VsrState::waiting)
+		return availability;
 
 	module_ = LoadLibraryExW(adapter.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 	if (!module_)

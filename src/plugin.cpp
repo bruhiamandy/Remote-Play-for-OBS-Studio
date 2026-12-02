@@ -217,7 +217,8 @@ void refresh(obs_properties_t *properties, Source &source, obs_data_t *settings)
 	const auto step = next_step(source, stream);
 	obs_property_set_description(obs_properties_get(properties, "connection"), step_name(step));
 	obs_property_set_visible(obs_properties_get(properties, "advanced_settings"), obs_data_get_bool(settings, "advanced"));
-	obs_property_set_visible(obs_properties_get(properties, "vsr_quality"), obs_data_get_int(settings, "vsr_mode") != 0);
+	if (auto *quality = obs_properties_get(properties, "vsr_quality"))
+		obs_property_set_visible(quality, obs_data_get_int(settings, "vsr_mode") != 0);
 
 	const bool idle = source.session.phase() == Phase::idle;
 	obs_property_set_enabled(obs_properties_get(properties, "discover_again"), idle);
@@ -308,13 +309,17 @@ obs_properties_t *properties(void *user)
 		list_consoles(consoles, static_cast<Source *>(user)->session);
 	obs_properties_add_button2(list, "connection", "Discover consoles", click, user);
 
-	auto *enhancement = obs_properties_add_list(list, "vsr_mode", "RTX enhancement", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(enhancement, "Off", 0);
-	obs_property_list_add_int(enhancement, "Clean 1080p", 1080);
-	obs_property_list_add_int(enhancement, "1440p", 1440);
-	obs_property_list_add_int(enhancement, "4K", 2160);
-	obs_property_set_modified_callback2(enhancement, changed, user);
-	obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
+	if (vsr_components_present()) {
+		auto *enhancement = obs_properties_add_list(list, "vsr_mode", "RTX enhancement",
+							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+		obs_property_list_add_int(enhancement, "Off", 0);
+		obs_property_list_add_int(enhancement, "Clean 1080p", 1080);
+		obs_property_list_add_int(enhancement, "1440p", 1440);
+		obs_property_list_add_int(enhancement, "4K", 2160);
+		obs_property_set_modified_callback2(enhancement, changed, user);
+		auto *quality = obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
+		obs_property_set_visible(quality, false);
+	}
 	obs_properties_add_text(list, "status", "Disconnected", OBS_TEXT_INFO);
 	obs_property_set_modified_callback2(obs_properties_add_bool(list, "advanced", "Show advanced settings"), changed, user);
 
