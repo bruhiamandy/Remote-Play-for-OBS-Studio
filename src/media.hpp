@@ -9,6 +9,7 @@
 #include "recorder.hpp"
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <condition_variable>
 #include <mutex>
@@ -48,6 +49,7 @@ private:
 	std::thread presentation_;
 	AVFrame *latest_{};
 	uint64_t latest_stamp_{};
+	uint64_t latest_ready_{};
 	bool presenting_{};
 
 	obs_source_t *source_{};
@@ -59,4 +61,11 @@ private:
 	bool initialized_{};
 	uint32_t channels_{}, rate_{};
 	uint64_t audio_origin_{}, audio_samples_{};
+	struct PacketStamp {
+		int64_t pts{AV_NOPTS_VALUE};
+		uint64_t arrival{};
+	};
+	std::array<PacketStamp, 64> packet_stamps_{};
+	size_t next_packet_stamp_{};
+	uint64_t video_arrival_{};
 };

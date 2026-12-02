@@ -39,6 +39,9 @@ bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, 
 	hardware_output = false;
 	channels_ = rate_ = 0;
 	audio_origin_ = audio_samples_ = 0;
+	packet_stamps_ = {};
+	next_packet_stamp_ = 0;
+	video_arrival_ = 0;
 	initialized_ = true;
 	try {
 		presenting_ = true;
@@ -71,12 +74,13 @@ void Media::stop()
 bool Media::video(uint8_t *data, size_t size, int32_t lost, bool recovered, void *user)
 {
 	auto &media = *static_cast<Media *>(user);
+	media.video_arrival_ = os_gettime_ns();
 	media.received_bytes += size;
 	if (lost > 0) {
 		media.lost_frames += static_cast<uint64_t>(lost);
 		media.waiting_for_key = true;
 	}
-	media.recorder.video(data, size, os_gettime_ns(), lost > 0 || recovered);
+	media.recorder.video(data, size, media.video_arrival_, lost > 0 || recovered);
 	const bool accepted = chiaki_ffmpeg_decoder_video_sample_cb(data, size, lost, recovered, &media.decoder_);
 	if (!accepted) {
 		++media.damaged_frames;
@@ -88,6 +92,12 @@ bool Media::video(uint8_t *data, size_t size, int32_t lost, bool recovered, void
 void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
 {
 	auto &media = *static_cast<Media *>(user);
+	// The pinned decoder reports a synthetic microsecond PTS for each submitted
+	// packet. Preserve its arrival time through the decoder's reorder buffer.
+	const auto duration = std::max<int64_t>(1, static_cast<int64_t>(decoder->synthetic_frame_duration_us + 0.5));
+	const auto submitted_pts = decoder->synthetic_packet_pts - duration;
+	media.packet_stamps_[media.next_packet_stamp_++ % media.packet_stamps_.size()] =
+		{submitted_pts, media.video_arrival_};
 	int32_t frames_lost = 0;
 	auto result = chiaki_ffmpeg_decoder_pull_frame(decoder, &frames_lost);
 	AVFrame *frame = result.frame;
@@ -103,7 +113,10 @@ void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
 	}
 	media.waiting_for_key = false;
 	media.recorder.video_format(frame->width, frame->height);
-	const auto stamp = os_gettime_ns();
+	const auto pts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+	const auto received = std::find_if(media.packet_stamps_.begin(), media.packet_stamps_.end(),
+					   [pts](const auto &packet) { return packet.pts == pts && packet.arrival; });
+	const auto stamp = received == media.packet_stamps_.end() ? media.video_arrival_ : received->arrival;
 	{
 		std::lock_guard lock(media.presentation_mutex_);
 		if (media.latest_) {
@@ -112,6 +125,7 @@ void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
 		}
 		media.latest_ = frame;
 		media.latest_stamp_ = stamp;
+		media.latest_ready_ = os_gettime_ns();
 	}
 	media.presentation_ready_.notify_one();
 }
@@ -131,6 +145,7 @@ void Media::present()
 	for (;;) {
 		AVFrame *frame = nullptr;
 		uint64_t stamp = 0;
+		uint64_t ready = 0;
 		{
 			std::unique_lock lock(presentation_mutex_);
 			presentation_ready_.wait(lock, [&] { return !presenting_ || latest_; });
@@ -138,8 +153,9 @@ void Media::present()
 				return;
 			frame = std::exchange(latest_, nullptr);
 			stamp = latest_stamp_;
+			ready = latest_ready_;
 		}
-		queue_us = (os_gettime_ns() - stamp) / 1000;
+		queue_us = (os_gettime_ns() - ready) / 1000;
 		if (queue_us > 100'000) {
 			++presentation_drops;
 			av_frame_free(&frame);
@@ -275,13 +291,15 @@ void Media::audio_frame(int16_t *data, size_t samples, void *user)
 	if (!media.rate_ || (media.channels_ != 1 && media.channels_ != 2))
 		return;
 	const uint64_t now = os_gettime_ns();
+	const uint64_t duration = static_cast<uint64_t>(samples) * 1'000'000'000 / media.rate_;
 	const uint64_t elapsed = media.audio_samples_ * 1'000'000'000 / media.rate_;
 	uint64_t stamp = media.audio_origin_ + elapsed;
-	// Keep contiguous Opus frames on their sample clock. Re-anchor after long gaps.
+	// Chiaki v1.10.1 prefills three Opus frames, then delivers them as a burst.
+	// Date its first frame two frame periods before the callback.
 	if (!media.audio_origin_ || now > stamp + 100'000'000 || stamp > now + 100'000'000) {
-		media.audio_origin_ = now;
+		stamp = !media.audio_origin_ && now > 2 * duration ? now - 2 * duration : now;
+		media.audio_origin_ = stamp;
 		media.audio_samples_ = 0;
-		stamp = now;
 	}
 	media.audio_samples_ += samples;
 	media.recorder.audio(media.encoded_audio_, media.encoded_audio_size_, stamp);
