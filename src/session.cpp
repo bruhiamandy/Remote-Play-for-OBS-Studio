@@ -324,6 +324,8 @@ void Session::connect(const StreamSettings &settings, const Credentials *keys, u
 		info.video_profile.codec = preferred;
 		if (settings.bitrate)
 			info.video_profile.bitrate = settings.bitrate;
+		blog(LOG_INFO, "[obs-ps5-remoteplay] Requesting %u fps at %u kbps",
+		     info.video_profile.max_fps, info.video_profile.bitrate);
 		info.video_profile_auto_downgrade = false;
 		info.enable_idr_on_fec_failure = true;
 		info.packet_loss_max = 0.05;

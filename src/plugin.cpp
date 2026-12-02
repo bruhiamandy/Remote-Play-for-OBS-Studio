@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "session.hpp"
+#include "obs-profile.hpp"
 #include "psn.hpp"
 #include "prompt.h"
 
@@ -35,6 +36,7 @@ void update(void *user, obs_data_t *settings)
 	auto &source = *static_cast<Source *>(user);
 	source.session.set_vsr(static_cast<unsigned>(obs_data_get_int(settings, "vsr_mode")),
 			       static_cast<unsigned>(obs_data_get_int(settings, "vsr_quality")));
+	obs_source_set_async_decoupled(source.obs, obs_data_get_bool(settings, "low_latency_monitor"));
 }
 
 void *create(obs_data_t *settings, obs_source_t *source)
@@ -59,7 +61,7 @@ void defaults(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, "profile", "ps5");
 	obs_data_set_default_int(settings, "resolution", CHIAKI_VIDEO_RESOLUTION_PRESET_1080p);
-	obs_data_set_default_int(settings, "fps", 60);
+	obs_data_set_default_int(settings, "fps", 0);
 	obs_data_set_default_bool(settings, "hevc", true);
 	obs_data_set_default_bool(settings, "hardware", true);
 	obs_data_set_default_int(settings, "vsr_quality", 2);
@@ -83,9 +85,10 @@ StreamSettings stream_settings(Source &source, obs_data_t *settings)
 	result.resolution = static_cast<int>(obs_data_get_int(settings, "resolution"));
 	if (result.resolution < CHIAKI_VIDEO_RESOLUTION_PRESET_360p || result.resolution > CHIAKI_VIDEO_RESOLUTION_PRESET_1080p)
 		result.resolution = CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
-	result.fps = obs_data_get_int(settings, "fps") == 30 ? 30 : 60;
+	const auto fps = obs_data_get_int(settings, "fps");
+	result.fps = fps == 30 || fps == 60 ? static_cast<int>(fps) : 0;
 	const auto bitrate = obs_data_get_int(settings, "bitrate");
-	result.bitrate = bitrate >= 0 && bitrate <= 100000 ? static_cast<int>(bitrate) : 0;
+	result.bitrate = bitrate > 0 && bitrate <= 10'000'000 ? static_cast<int>(bitrate) : 0;
 	result.hevc = obs_data_get_bool(settings, "hevc");
 	result.hardware = obs_data_get_bool(settings, "hardware");
 	result.allow_psn = obs_data_get_bool(settings, "allow_psn");
@@ -248,7 +251,10 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 	const std::string_view button = obs_property_name(property);
 	source.prompt_error.clear();
 	if (button == "record_original") {
-		source.session.toggle_recording(obs_data_get_string(settings, "record_folder"));
+		std::string folder = obs_data_get_string(settings, "record_folder");
+		if (!source.session.recording() && folder.empty())
+			folder = obs_profile::recording_directory();
+		source.session.toggle_recording(folder);
 	} else if (button == "wake") {
 		source.session.command(Action::wake, stream);
 	} else if (button == "discover_again") {
@@ -284,6 +290,10 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 			pair(source, stream);
 			break;
 		case Step::connect:
+			if (!stream.fps)
+				stream.fps = obs_profile::source_fps();
+			if (!stream.bitrate)
+				stream.bitrate = obs_profile::streaming_bitrate_kbps();
 			source.session.command(Action::connect, stream);
 			break;
 		case Step::disconnect:
@@ -329,15 +339,21 @@ obs_properties_t *properties(void *user)
 	obs_property_list_add_int(resolution, "540p", CHIAKI_VIDEO_RESOLUTION_PRESET_540p);
 	obs_property_list_add_int(resolution, "360p", CHIAKI_VIDEO_RESOLUTION_PRESET_360p);
 	auto *fps = obs_properties_add_list(advanced, "fps", "Requested frame rate", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(fps, "Use OBS frame rate", 0);
 	obs_property_list_add_int(fps, "60 fps", 60);
 	obs_property_list_add_int(fps, "30 fps", 30);
-	obs_properties_add_int(advanced, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
+	obs_properties_add_int(advanced, "bitrate", "Video bitrate override (kbps, 0 = OBS)", 0, 10'000'000, 1);
 	obs_properties_add_bool(advanced, "hevc", "Prefer HEVC");
 	obs_properties_add_bool(advanced, "hardware", "Prefer D3D11 hardware decoding");
+	auto *monitor = obs_properties_add_bool(advanced, "low_latency_monitor", "Low-latency audio monitoring");
+	obs_property_set_long_description(monitor,
+		"Play monitored audio without OBS's video timing buffer. Use this if live monitoring trails the picture.");
 	obs_property_set_modified_callback2(obs_properties_add_bool(advanced, "allow_psn", "Allow PSN connection away from LAN"),
 					   changed, user);
 	obs_properties_add_text(advanced, "psn_console", "PSN console name (if multiple PS5s)", OBS_TEXT_DEFAULT);
-	obs_properties_add_path(advanced, "record_folder", "Original MKV folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	auto *folder = obs_properties_add_path(advanced, "record_folder", "Original MKV folder override",
+					     OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_property_set_long_description(folder, "Leave blank to use the current OBS recording folder.");
 	obs_properties_add_button2(advanced, "record_original", "Start original recording", click, user);
 	obs_properties_add_text(advanced, "record_help",
 		"Original received Remote Play video and audio. Excludes RTX enhancement and OBS overlays.", OBS_TEXT_INFO);

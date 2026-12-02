@@ -48,14 +48,15 @@ string(REGEX MATCH "\"([^\"]+)\"" psn_client "${psn_client_line}")
 set(psn_client "${CMAKE_MATCH_1}")
 configure_file(cmake/psn-client.h.in psn-client.h @ONLY)
 
-add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.cpp src/recorder.cpp src/vsr.cpp src/psn.cpp src/prompt.rc)
+add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.cpp
+  src/obs-profile.cpp src/recorder.cpp src/vsr.cpp src/psn.cpp src/prompt.rc)
 set_target_properties(obs-ps5-remoteplay PROPERTIES PREFIX "")
 target_compile_features(obs-ps5-remoteplay PRIVATE cxx_std_20)
 target_compile_definitions(obs-ps5-remoteplay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(obs-ps5-remoteplay SYSTEM PRIVATE
-  "${OBS_SOURCE}/libobs" "${CMAKE_CURRENT_BINARY_DIR}" "${FFMPEG_ROOT}/include")
+  "${OBS_SOURCE}/libobs" "${OBS_SOURCE}/frontend/api" "${CMAKE_CURRENT_BINARY_DIR}" "${FFMPEG_ROOT}/include")
 target_link_libraries(obs-ps5-remoteplay PRIVATE chiaki-lib
-  "${OBS_ROOT}/bin/64bit/obs.dll"
+  "${OBS_ROOT}/bin/64bit/obs.dll" "${OBS_ROOT}/bin/64bit/obs-frontend-api.dll"
   "${FFMPEG_ROOT}/lib/avcodec.lib" "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/swscale.lib" "${FFMPEG_ROOT}/lib/avformat.lib"
   shell32 crypt32 ws2_32)
 if(MINGW)
@@ -83,8 +84,9 @@ if(BUILD_TESTING)
   file(COPY ${plugin_runtime} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
   add_executable(remote-play-smoke tests/smoke.cpp)
   target_include_directories(remote-play-smoke SYSTEM PRIVATE
-    "${OBS_SOURCE}/libobs" "${CMAKE_CURRENT_BINARY_DIR}")
-  target_link_libraries(remote-play-smoke PRIVATE "${OBS_ROOT}/bin/64bit/obs.dll")
+    "${OBS_SOURCE}/libobs" "${OBS_SOURCE}/frontend/api" "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(remote-play-smoke PRIVATE
+    "${OBS_ROOT}/bin/64bit/obs.dll" "${OBS_ROOT}/bin/64bit/obs-frontend-api.dll")
   add_test(NAME remote-play-smoke COMMAND remote-play-smoke
     "$<TARGET_FILE:obs-ps5-remoteplay>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(remote-play-smoke PROPERTIES ENVIRONMENT_MODIFICATION
