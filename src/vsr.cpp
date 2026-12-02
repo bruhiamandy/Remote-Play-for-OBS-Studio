@@ -52,23 +52,35 @@ Components find_components()
 	if (!paths.adapter.empty() && !paths.runtime.empty())
 		return paths;
 
-	static const auto root = obs_install_root();
-	if (root.empty())
-		return paths;
-	const auto local = root / L"rtx";
+	static const auto install_root = obs_install_root();
+	const std::filesystem::path program_data(environment(L"ProgramData"));
+	const auto shared_root = program_data.is_absolute() ? program_data / L"obs-studio" : std::filesystem::path{};
+	const auto roots = {install_root, shared_root};
 	if (paths.runtime.empty()) {
 		const std::filesystem::path sdk_release(L"bin/Windows/x64/rel");
-		for (const auto &candidate : {local, root / L"RTX_Video_SDK_v1.1.0" / sdk_release,
-					     root / L"rtx-video" / sdk_release, local / sdk_release, root / sdk_release}) {
-			if (has_file(candidate / L"nvngx_vsr.dll")) {
-				paths.runtime = candidate;
-				break;
+		for (const auto &root : roots) {
+			const auto local = root / L"rtx";
+			for (const auto &candidate : {local, root / L"RTX_Video_SDK_v1.1.0" / sdk_release,
+						     root / L"rtx-video" / sdk_release, local / sdk_release,
+						     root / sdk_release}) {
+				if (has_file(candidate / L"nvngx_vsr.dll")) {
+					paths.runtime = candidate;
+					break;
+				}
 			}
+			if (!paths.runtime.empty())
+				break;
 		}
 	}
 	if (paths.adapter.empty()) {
-		paths.adapter = local / L"remoterec-vsr.dll";
-		if (!has_file(paths.adapter) && paths.runtime.is_absolute())
+		for (const auto &root : roots) {
+			const auto candidate = root / L"rtx/remoterec-vsr.dll";
+			if (has_file(candidate)) {
+				paths.adapter = candidate;
+				break;
+			}
+		}
+		if (paths.adapter.empty() && paths.runtime.is_absolute())
 			paths.adapter = paths.runtime / L"remoterec-vsr.dll";
 	}
 	return paths;

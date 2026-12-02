@@ -94,7 +94,7 @@ if(BUILD_TESTING)
   set_tests_properties(remote-play-smoke PROPERTIES ENVIRONMENT_MODIFICATION
     "PATH=path_list_prepend:${OBS_ROOT}/bin/64bit")
   set_tests_properties(remote-play-smoke PROPERTIES
-    ENVIRONMENT "REMOTEREC_VSR_ADAPTER=;REMOTEREC_VSR_RUNTIME=" TIMEOUT 20)
+    ENVIRONMENT "REMOTEREC_VSR_ADAPTER=;REMOTEREC_VSR_RUNTIME=;ProgramData=" TIMEOUT 20)
 endif()
 
 if(BUILD_TESTING)
@@ -105,6 +105,7 @@ if(BUILD_TESTING)
   target_link_libraries(vsr-bridge-smoke PRIVATE
     "${FFMPEG_ROOT}/lib/avutil.lib" "${FFMPEG_ROOT}/lib/swscale.lib")
   add_test(NAME vsr-missing-runtime COMMAND vsr-bridge-smoke)
-  set_tests_properties(vsr-missing-runtime PROPERTIES ENVIRONMENT "REMOTEREC_VSR_ADAPTER="
+  set_tests_properties(vsr-missing-runtime PROPERTIES
+    ENVIRONMENT "REMOTEREC_VSR_ADAPTER=;REMOTEREC_VSR_RUNTIME=;ProgramData="
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OBS_ROOT}/bin/64bit" TIMEOUT 20)
 endif()
