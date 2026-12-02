@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+#include <curl/curl.h>
 
 #include <charconv>
 #include <cstring>
@@ -87,6 +88,8 @@ StreamSettings stream_settings(Source &source, obs_data_t *settings)
 	result.bitrate = bitrate >= 0 && bitrate <= 100000 ? static_cast<int>(bitrate) : 0;
 	result.hevc = obs_data_get_bool(settings, "hevc");
 	result.hardware = obs_data_get_bool(settings, "hardware");
+	result.allow_psn = obs_data_get_bool(settings, "allow_psn");
+	result.psn_console = obs_data_get_string(settings, "psn_console");
 	return result;
 }
 
@@ -177,14 +180,18 @@ Step next_step(Source &source, const StreamSettings &settings)
 		return Step::disconnect;
 	if (phase == Phase::working)
 		return Step::cancel;
-	if (settings.address.empty())
+	in_addr ipv4{};
+	const bool lan = InetPtonA(AF_INET, settings.address.c_str(), &ipv4) == 1;
+	if (!lan && !settings.allow_psn)
 		return Step::discover;
-	if (Session::paired(settings.profile))
+	if (lan && Session::paired(settings.profile))
 		return Step::connect;
 	if (source.browser_profile == settings.profile)
 		return Step::sign_in_complete;
 	psn::Account account;
-	return psn::get_account(settings.profile, account) ? Step::pair : Step::sign_in;
+	if (!psn::get_account(settings.profile, account))
+		return Step::sign_in;
+	return lan ? Step::pair : Step::connect;
 }
 
 const char *step_name(Step step)
@@ -327,6 +334,9 @@ obs_properties_t *properties(void *user)
 	obs_properties_add_int(advanced, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
 	obs_properties_add_bool(advanced, "hevc", "Prefer HEVC");
 	obs_properties_add_bool(advanced, "hardware", "Prefer D3D11 hardware decoding");
+	obs_property_set_modified_callback2(obs_properties_add_bool(advanced, "allow_psn", "Allow PSN connection away from LAN"),
+					   changed, user);
+	obs_properties_add_text(advanced, "psn_console", "PSN console name (if multiple PS5s)", OBS_TEXT_DEFAULT);
 	obs_properties_add_path(advanced, "record_folder", "Original MKV folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
 	obs_properties_add_button2(advanced, "record_original", "Start original recording", click, user);
 	obs_properties_add_text(advanced, "record_help",
@@ -347,8 +357,12 @@ obs_source_info source_info{};
 
 bool obs_module_load()
 {
-	if (chiaki_lib_init() != CHIAKI_ERR_SUCCESS)
+	if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
 		return false;
+	if (chiaki_lib_init() != CHIAKI_ERR_SUCCESS) {
+		curl_global_cleanup();
+		return false;
+	}
 	source_info.id = "ps5_remote_play";
 	source_info.type = OBS_SOURCE_TYPE_INPUT;
 	source_info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE;

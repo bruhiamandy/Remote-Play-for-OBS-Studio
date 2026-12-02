@@ -19,6 +19,8 @@ struct StreamSettings {
 	int bitrate = 0;
 	bool hevc = true;
 	bool hardware = true;
+	bool allow_psn = false;
+	std::string psn_console;
 };
 
 enum class Action { disconnect, connect, pair, scan, wake, sign_in };
@@ -62,7 +64,8 @@ private:
 	void run();
 	void set_status(std::string text);
 	bool interrupted(uint64_t revision, std::chrono::milliseconds timeout);
-	void connect(const StreamSettings &settings, const Credentials &keys, uint64_t revision);
+	void connect(const StreamSettings &settings, const Credentials *keys, uint64_t revision);
+	ChiakiHolepunchSession prepare_remote(const StreamSettings &settings, ChiakiConnectInfo &info, uint64_t revision);
 	void pair(const Request &request, uint64_t revision);
 	void scan(uint64_t revision);
 	void wake(const StreamSettings &settings, const Credentials &keys);

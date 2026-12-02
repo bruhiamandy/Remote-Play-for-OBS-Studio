@@ -11,6 +11,8 @@
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <memory>
+#include <type_traits>
 
 using namespace std::chrono_literals;
 
@@ -144,6 +146,7 @@ void Session::run()
 		}
 
 		if (request.action == Action::disconnect) {
+			media_.recorder.stop();
 			set_status("Disconnected");
 		} else if (request.action == Action::scan) {
 			scan(handled);
@@ -156,7 +159,8 @@ void Session::run()
 				set_status("Signed in. Select your console and enter its Link Device PIN.");
 			else if (!canceled())
 				set_status("PlayStation sign-in failed. Open sign-in again and paste the full new redirect URL.");
-		} else if (!local_address(request.settings.address)) {
+		} else if (!local_address(request.settings.address) &&
+			   (request.action != Action::connect || !request.settings.allow_psn)) {
 			set_status("Enter a console IPv4 address or use Discover.");
 		} else if (auto name = psn::credential_name(request.settings.profile); name.empty()) {
 			set_status("Use 1–64 letters, digits, underscores or hyphens for the profile name.");
@@ -174,12 +178,12 @@ void Session::run()
 					SecureZeroMemory(stored->CredentialBlob, stored->CredentialBlobSize);
 				CredFree(stored);
 			}
-			if (!valid)
-				set_status("Pair this profile before connecting or waking.");
-			else if (request.action == Action::wake)
+			if (request.action == Action::wake && valid)
 				wake(request.settings, keys);
+			else if (request.action == Action::connect && (valid || request.settings.allow_psn))
+				connect(request.settings, valid ? &keys : nullptr, handled);
 			else
-				connect(request.settings, keys, handled);
+				set_status("Pair this profile before connecting or waking.");
 			SecureZeroMemory(&keys, sizeof(keys));
 		}
 		psn::erase(request.redirect);
@@ -221,15 +225,100 @@ void Session::on_event(ChiakiEvent *event, void *user)
 	}
 }
 
-void Session::connect(const StreamSettings &settings, const Credentials &keys, uint64_t revision)
+ChiakiHolepunchSession Session::prepare_remote(const StreamSettings &settings, ChiakiConnectInfo &info, uint64_t revision)
+{
+	set_status("Signing in for PSN Remote Play");
+	psn::Account account;
+	const auto canceled = [&] { return interrupted(revision, 0ms); };
+	if (!psn::get_account(settings.profile, account) || !psn::renew(account, canceled)) {
+		if (!canceled())
+			set_status("PSN sign-in expired or unavailable. Use a new credential profile to sign in again.");
+		return nullptr;
+	}
+	if (!psn::save_account(settings.profile, account) || canceled())
+		return nullptr;
+
+	ChiakiHolepunchDeviceInfo *devices = nullptr;
+	size_t count = 0;
+	if (chiaki_holepunch_list_devices(account.access.c_str(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5, &devices,
+					&count, &log_) != CHIAKI_ERR_SUCCESS) {
+		set_status("Could not retrieve PS5 consoles from PSN");
+		return nullptr;
+	}
+	std::array<uint8_t, 32> device_uid{};
+	unsigned matches = 0;
+	for (size_t i = 0; i < count; ++i) {
+		const auto &device = devices[i];
+		const std::string_view name(device.device_name, strnlen(device.device_name, sizeof(device.device_name)));
+		if (device.remoteplay_enabled && (settings.psn_console.empty() || settings.psn_console == name)) {
+			std::copy(std::begin(device.device_uid), std::end(device.device_uid), device_uid.begin());
+			++matches;
+		}
+	}
+	chiaki_holepunch_free_device_list(&devices);
+	if (canceled())
+		return nullptr;
+	if (matches != 1) {
+		set_status(matches ? "Multiple PS5 consoles found. Enter the console's exact name in Advanced settings."
+				   : "No matching PS5 has Remote Play enabled on this PSN account.");
+		return nullptr;
+	}
+
+	auto handle = chiaki_holepunch_session_init(account.access.c_str(), &log_);
+	if (!handle) {
+		set_status("Could not initialize PSN Remote Play");
+		return nullptr;
+	}
+	std::unique_ptr<std::remove_pointer_t<ChiakiHolepunchSession>, decltype(&chiaki_holepunch_session_fini)>
+		remote(handle, chiaki_holepunch_session_fini);
+	set_status("Connecting via PlayStation Network");
+	bool prepared = false;
+	{
+		std::jthread watch([&](std::stop_token stop) {
+			while (!stop.stop_requested()) {
+				if (interrupted(revision, 100ms)) {
+					chiaki_holepunch_main_thread_cancel(handle, true);
+					return;
+				}
+			}
+		});
+		prepared = !canceled() &&
+			   chiaki_holepunch_upnp_discover(handle) == CHIAKI_ERR_SUCCESS &&
+			   chiaki_holepunch_session_create(handle) == CHIAKI_ERR_SUCCESS &&
+			   holepunch_session_create_offer(handle) == CHIAKI_ERR_SUCCESS &&
+			   chiaki_holepunch_session_start(handle, device_uid.data(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5) == CHIAKI_ERR_SUCCESS &&
+			   chiaki_holepunch_session_punch_hole(handle, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL) == CHIAKI_ERR_SUCCESS;
+	}
+	if (!prepared || canceled()) {
+		if (!canceled())
+			set_status("Could not establish a PSN-assisted connection to the console");
+		return nullptr;
+	}
+
+	std::memcpy(info.psn_account_id, &account.id, sizeof(info.psn_account_id));
+	return remote.release();
+}
+
+void Session::connect(const StreamSettings &settings, const Credentials *keys, uint64_t revision)
 {
 	ChiakiCodec preferred = settings.hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
+	const bool can_lan = keys && local_address(settings.address);
+	unsigned lan_failures = 0;
 	for (int attempt = 0; attempt < 4; ++attempt) {
 		ChiakiConnectInfo info{};
 		info.ps5 = true;
-		info.host = settings.address.c_str();
-		std::memcpy(info.regist_key, keys.registration, sizeof(info.regist_key));
-		std::memcpy(info.morning, keys.key, sizeof(info.morning));
+		const bool use_lan = can_lan && (!settings.allow_psn || lan_failures < 2);
+		if (use_lan) {
+			info.host = settings.address.c_str();
+			std::memcpy(info.regist_key, keys->registration, sizeof(info.regist_key));
+			std::memcpy(info.morning, keys->key, sizeof(info.morning));
+		} else {
+			info.holepunch_session = prepare_remote(settings, info, revision);
+			if (!info.holepunch_session) {
+				media_.recorder.stop();
+				return;
+			}
+		}
 		chiaki_connect_video_profile_preset(&info.video_profile,
 			static_cast<ChiakiVideoResolutionPreset>(settings.resolution), static_cast<ChiakiVideoFPSPreset>(settings.fps));
 		info.video_profile.codec = preferred;
@@ -240,12 +329,14 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 		info.packet_loss_max = 0.05;
 		codec_ = info.video_profile.codec;
 		quit_ = needs_pin_ = connected_ = false;
-		set_status(attempt == 0 ? "Connecting" : "Reconnecting");
+		set_status(use_lan ? (attempt == 0 ? "Connecting over LAN" : "Reconnecting over LAN") : "Establishing PSN Remote Play");
 		ChiakiSession session{};
 		const auto init = chiaki_session_init(&session, &info, &log_);
 		SecureZeroMemory(info.regist_key, sizeof(info.regist_key));
 		SecureZeroMemory(info.morning, sizeof(info.morning));
 		if (init != CHIAKI_ERR_SUCCESS) {
+			if (use_lan)
+				++lan_failures;
 			set_status("Session initialization failed");
 		} else {
 			chiaki_session_set_event_cb(&session, on_event, this);
@@ -253,8 +344,10 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 			if (media_ready && !interrupted(revision, 0ms) && chiaki_session_start(&session) == CHIAKI_ERR_SUCCESS) {
 				started_ = os_gettime_ns();
 				uint64_t last_idr = 0;
+				uint64_t next_report = started_.load() + 60'000'000'000;
 				bool first_frame = true;
 				std::string recording_status;
+				VsrState enhancement = VsrState::off;
 				while (!quit_ && !needs_pin_ && !interrupted(revision, 100ms)) {
 					if (first_frame && media_.received_frames) {
 						first_frame = false;
@@ -269,12 +362,30 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 						recording_status = std::move(next_recording_status);
 						obs_source_update_properties(source_);
 					}
+					if (const auto state = media_.enhancement.load(); state != enhancement) {
+						enhancement = state;
+						blog(LOG_INFO, "[obs-ps5-remoteplay] %s", vsr_status(state));
+						obs_source_update_properties(source_);
+					}
 					const auto now = os_gettime_ns();
+					if (media_.received_frames && now >= next_report) {
+						next_report = now + 60'000'000'000;
+						blog(LOG_INFO, "[obs-ps5-remoteplay] Video totals: %llu presented, %llu lost, "
+						     "%llu damaged, %llu stale, %llu us last processing, %llu us last queue delay",
+						     static_cast<unsigned long long>(media_.received_frames.load()),
+						     static_cast<unsigned long long>(media_.lost_frames.load()),
+						     static_cast<unsigned long long>(media_.damaged_frames.load()),
+						     static_cast<unsigned long long>(media_.presentation_drops.load()),
+						     static_cast<unsigned long long>(media_.processing_us.load()),
+						     static_cast<unsigned long long>(media_.queue_us.load()));
+					}
 					if (connected_ && (media_.waiting_for_key || media_.recorder.needs_keyframe()) && now - last_idr >= 1'000'000'000) {
 						last_idr = now;
 						chiaki_session_request_idr(&session);
 					}
 				}
+				if (!quit_ && session.holepunch_session)
+					chiaki_holepunch_main_thread_cancel(session.holepunch_session, true);
 				chiaki_session_stop(&session);
 				chiaki_session_join(&session);
 				connected_ = false;
@@ -284,6 +395,8 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 			media_.stop();
 			if (!media_.received_frames)
 				preferred = CHIAKI_CODEC_H264;
+			if (use_lan)
+				lan_failures = media_.received_frames ? 0 : lan_failures + 1;
 			chiaki_session_fini(&session);
 			SecureZeroMemory(&session, sizeof(session));
 			started_ = 0;
@@ -291,10 +404,13 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 		}
 		if (needs_pin_) {
 			set_status("The console account requires a login passcode. Unlock the account on the console.");
+			media_.recorder.stop();
 			return;
 		}
-		if (attempt == 3 || interrupted(revision, std::chrono::seconds(1 << attempt)))
+		if (attempt == 3 || interrupted(revision, std::chrono::seconds(1 << attempt))) {
+			media_.recorder.stop();
 			return;
+		}
 	}
 }
 
