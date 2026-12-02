@@ -8,21 +8,32 @@
 namespace {
 const std::filesystem::path feature_dll(L"features/nvvfxvideoframegeneration/bin/nvVFXVideoFrameGeneration.dll");
 
-std::filesystem::path adapter_path()
+struct Backend {
+	std::filesystem::path adapter;
+	std::filesystem::path feature;
+};
+
+Backend find_backend()
 {
 	const std::filesystem::path custom(obs_paths::environment(L"REMOTEREC_VFX_SDK"));
 	static const auto install = obs_paths::install_root();
-	const auto roots = custom.empty()
-		? std::array{install / L"framegen", obs_paths::shared_root() / L"framegen"}
-		: std::array{custom, std::filesystem::path{}};
-	for (const auto &root : roots) {
+	const std::array roots{install / L"framegen", obs_paths::shared_root() / L"framegen"};
+	const auto vfx_roots = custom.empty() ? roots : std::array{custom, std::filesystem::path{}};
+	for (const auto &root : vfx_roots) {
 		if (!root.is_absolute())
 			continue;
 		const auto bin = root / L"bin";
 		const auto adapter = bin / L"remoterec-framegen.dll";
 		if (obs_paths::has_file(adapter) && obs_paths::has_file(bin / L"NVVideoEffects.dll") &&
 		    obs_paths::has_file(bin / L"NVCVImage.dll") && obs_paths::has_file(root / feature_dll))
-			return adapter;
+			return {adapter, root / feature_dll};
+	}
+	for (const auto &root : roots) {
+		const auto adapter = root / L"remoterec-rife.dll";
+		const auto model = root / L"rife-v4";
+		if (obs_paths::has_file(adapter) && obs_paths::has_file(model / L"flownet.param") &&
+		    obs_paths::has_file(model / L"flownet.bin"))
+			return {adapter, {}};
 	}
 	return {};
 }
@@ -30,7 +41,7 @@ std::filesystem::path adapter_path()
 
 bool frame_generation_available()
 {
-	return !adapter_path().empty();
+	return !find_backend().adapter.empty();
 }
 
 FrameGeneration::~FrameGeneration()
@@ -47,18 +58,19 @@ FrameGeneration::~FrameGeneration()
 bool FrameGeneration::open(unsigned width, unsigned height)
 {
 	if (!module_) {
-		const auto path = adapter_path();
-		if (path.empty())
+		const auto backend = find_backend();
+		if (backend.adapter.empty())
 			return false;
-		module_ = LoadLibraryExW(path.c_str(), nullptr,
+		module_ = LoadLibraryExW(backend.adapter.c_str(), nullptr,
 					 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 		if (!module_)
 			return false;
-		const auto feature = path.parent_path().parent_path() / feature_dll;
-		feature_ = LoadLibraryExW(feature.c_str(), nullptr,
-					  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-		if (!feature_)
-			return false;
+		if (!backend.feature.empty()) {
+			feature_ = LoadLibraryExW(backend.feature.c_str(), nullptr,
+						  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+			if (!feature_)
+				return false;
+		}
 		const auto symbol = GetProcAddress(module_, "remoterec_get_framegen_api");
 		RemoterecGetFrameGenApi get_api{};
 		static_assert(sizeof(symbol) == sizeof(get_api));
