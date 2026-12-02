@@ -32,6 +32,8 @@ bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, 
 	chiaki_session_set_video_sample_cb(&session, video, this);
 	width = height = output_width = output_height = 0;
 	presentation_drops = processing_us = queue_us = 0;
+	damaged_frames = fec_failures = 0;
+	waiting_for_key = false;
 	received_bytes = received_frames = lost_frames = 0;
 	hardware_output = false;
 	channels_ = rate_ = 0;
@@ -68,9 +70,16 @@ bool Media::video(uint8_t *data, size_t size, int32_t lost, bool recovered, void
 {
 	auto &media = *static_cast<Media *>(user);
 	media.received_bytes += size;
-	if (lost > 0)
+	if (lost > 0) {
 		media.lost_frames += static_cast<uint64_t>(lost);
-	return chiaki_ffmpeg_decoder_video_sample_cb(data, size, lost, recovered, &media.decoder_);
+		media.waiting_for_key = true;
+	}
+	const bool accepted = chiaki_ffmpeg_decoder_video_sample_cb(data, size, lost, recovered, &media.decoder_);
+	if (!accepted) {
+		++media.damaged_frames;
+		media.waiting_for_key = true;
+	}
+	return accepted;
 }
 
 void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
@@ -81,6 +90,15 @@ void Media::frame_ready(ChiakiFfmpegDecoder *decoder, void *user)
 	AVFrame *frame = result.frame;
 	if (!frame)
 		return;
+	const bool corrupt = result.recovered || frame->decode_error_flags || (frame->flags & AV_FRAME_FLAG_CORRUPT);
+	if (corrupt)
+		media.waiting_for_key = true;
+	if (corrupt || (media.waiting_for_key && !(frame->flags & AV_FRAME_FLAG_KEY))) {
+		++media.damaged_frames;
+		av_frame_free(&frame);
+		return;
+	}
+	media.waiting_for_key = false;
 	const auto stamp = os_gettime_ns();
 	{
 		std::lock_guard lock(media.presentation_mutex_);

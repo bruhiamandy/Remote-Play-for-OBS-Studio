@@ -5,6 +5,7 @@
 
 #include <obs-module.h>
 #include <windows.h>
+#include <ws2tcpip.h>
 #include <shellapi.h>
 
 #include <charconv>
@@ -20,6 +21,7 @@ struct Source {
 	obs_source_t *obs;
 	Session session;
 	std::string prompt_error;
+	std::string browser_profile;
 };
 
 const char *name(void *)
@@ -62,13 +64,15 @@ void defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "vsr_quality", 2);
 }
 
-StreamSettings stream_settings(Source &source)
+StreamSettings stream_settings(Source &source, obs_data_t *settings)
 {
-	auto *settings = obs_source_get_settings(source.obs);
 	StreamSettings result;
-	result.address = obs_data_get_string(settings, "address");
+	result.address = obs_data_get_string(settings, "discovered_address");
+	// OBS stores the displayed text for an editable combo, including a discovered console's name.
+	if (const auto split = result.address.rfind(" ("); split != std::string::npos && result.address.ends_with(')'))
+		result.address = result.address.substr(split + 2, result.address.size() - split - 3);
 	if (result.address.empty())
-		result.address = obs_data_get_string(settings, "discovered_address");
+		result.address = obs_data_get_string(settings, "address");
 	if (result.address.empty()) {
 		auto hosts = source.session.discovered();
 		if (hosts.size() == 1)
@@ -83,7 +87,6 @@ StreamSettings stream_settings(Source &source)
 	result.bitrate = bitrate >= 0 && bitrate <= 100000 ? static_cast<int>(bitrate) : 0;
 	result.hevc = obs_data_get_bool(settings, "hevc");
 	result.hardware = obs_data_get_bool(settings, "hardware");
-	obs_data_release(settings);
 	return result;
 }
 
@@ -161,9 +164,67 @@ void pair(Source &source, StreamSettings settings)
 void list_consoles(obs_property_t *list, Session &session)
 {
 	obs_property_list_clear(list);
-	obs_property_list_add_string(list, "Select a console", "");
 	for (const auto &[name, address] : session.discovered())
 		obs_property_list_add_string(list, name.c_str(), address.c_str());
+}
+
+enum class Step { discover, sign_in, sign_in_complete, pair, connect, disconnect, cancel };
+
+Step next_step(Source &source, const StreamSettings &settings)
+{
+	const auto phase = source.session.phase();
+	if (phase == Phase::connecting)
+		return Step::disconnect;
+	if (phase == Phase::working)
+		return Step::cancel;
+	if (settings.address.empty())
+		return Step::discover;
+	if (Session::paired(settings.profile))
+		return Step::connect;
+	if (source.browser_profile == settings.profile)
+		return Step::sign_in_complete;
+	psn::Account account;
+	return psn::get_account(settings.profile, account) ? Step::pair : Step::sign_in;
+}
+
+const char *step_name(Step step)
+{
+	switch (step) {
+	case Step::discover: return "Discover consoles";
+	case Step::sign_in: return "Sign in to PlayStation";
+	case Step::sign_in_complete: return "Complete sign-in";
+	case Step::pair: return "Pair console";
+	case Step::connect: return "Connect";
+	case Step::disconnect: return "Disconnect";
+	case Step::cancel: return "Cancel";
+	}
+	return "";
+}
+
+void refresh(obs_properties_t *properties, Source &source, obs_data_t *settings)
+{
+	const auto stream = stream_settings(source, settings);
+	const auto step = next_step(source, stream);
+	obs_property_set_description(obs_properties_get(properties, "connection"), step_name(step));
+	obs_property_set_visible(obs_properties_get(properties, "advanced_settings"), obs_data_get_bool(settings, "advanced"));
+	obs_property_set_visible(obs_properties_get(properties, "vsr_quality"), obs_data_get_int(settings, "vsr_mode") != 0);
+
+	const bool idle = source.session.phase() == Phase::idle;
+	obs_property_set_enabled(obs_properties_get(properties, "discover_again"), idle);
+	obs_property_set_enabled(obs_properties_get(properties, "pair_again"), idle && !stream.address.empty());
+	obs_property_set_enabled(obs_properties_get(properties, "wake"), step == Step::connect);
+	const auto status = source.prompt_error.empty() ? source.session.status() : source.prompt_error;
+	obs_property_set_description(obs_properties_get(properties, "status"), status.c_str());
+}
+
+bool changed(void *user, obs_properties_t *properties, obs_property_t *, obs_data_t *settings)
+{
+	if (!user)
+		return false;
+	auto &source = *static_cast<Source *>(user);
+	source.prompt_error.clear();
+	refresh(properties, source, settings);
+	return true;
 }
 
 bool click(obs_properties_t *properties, obs_property_t *property, void *user)
@@ -171,70 +232,103 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 	if (!user)
 		return false;
 	auto &source = *static_cast<Source *>(user);
+	auto *settings = obs_source_get_settings(source.obs);
+	auto stream = stream_settings(source, settings);
 	const std::string_view button = obs_property_name(property);
-	if (button != "refresh") {
-		source.prompt_error.clear();
-		if (button == "pair") {
-			pair(source, stream_settings(source));
-		} else if (button == "sign_in") {
+	source.prompt_error.clear();
+	if (button == "wake") {
+		source.session.command(Action::wake, stream);
+	} else if (button == "discover_again") {
+		source.session.command(Action::scan);
+	} else if (button == "pair_again") {
+		pair(source, stream);
+	} else if (button == "connection") {
+		switch (next_step(source, stream)) {
+		case Step::discover:
+			source.session.command(Action::scan);
+			break;
+		case Step::sign_in: {
 			const auto url = psn::login_url();
 			if (url.empty() || reinterpret_cast<INT_PTR>(ShellExecuteA(GetActiveWindow(), "open", url.c_str(), nullptr,
-										  nullptr, SW_SHOWNORMAL)) <= 32)
+										  nullptr, SW_SHOWNORMAL)) <= 32) {
 				source.prompt_error = "Could not open PlayStation sign-in.";
-			else
-				source.prompt_error = "Sign in in your browser. Copy the full redirect page address, then select Complete sign-in.";
-		} else if (button == "save_sign_in") {
+			} else {
+				source.browser_profile = stream.profile;
+				source.prompt_error = "Sign in in your browser and copy the redirect page address.";
+			}
+			break;
+		}
+		case Step::sign_in_complete: {
 			auto url = ask(L"Paste the full address shown in your browser after PlayStation sign-in. "
 				       L"The redirect page can appear blank or show an error.", 4096);
-			if (!url.empty())
-				source.session.command(Action::sign_in, stream_settings(source), 0, std::move(url));
-		} else {
-			const auto action = button == "connect" ? Action::connect : button == "discover" ? Action::scan :
-				button == "wake" ? Action::wake : Action::disconnect;
-			source.session.command(action, stream_settings(source));
+			if (!url.empty()) {
+				source.browser_profile.clear();
+				source.session.command(Action::sign_in, stream, 0, std::move(url));
+			}
+			break;
+		}
+		case Step::pair:
+			pair(source, stream);
+			break;
+		case Step::connect:
+			source.session.command(Action::connect, stream);
+			break;
+		case Step::disconnect:
+		case Step::cancel:
+			source.session.command(Action::disconnect);
+			break;
 		}
 	}
-	list_consoles(obs_properties_get(properties, "discovered_address"), source.session);
-	const auto status = source.prompt_error.empty() ? source.session.status() : source.prompt_error;
-	obs_property_set_description(obs_properties_get(properties, "status"), status.c_str());
+	refresh(properties, source, settings);
+	obs_data_release(settings);
 	return true;
 }
 
 obs_properties_t *properties(void *user)
 {
 	auto *list = obs_properties_create();
-	obs_properties_add_text(list, "profile", "Credential profile", OBS_TEXT_DEFAULT);
-	obs_properties_add_button2(list, "sign_in", "Sign in to PlayStation", click, user);
-	obs_properties_add_button2(list, "save_sign_in", "Complete sign-in", click, user);
-	auto *consoles = obs_properties_add_list(list, "discovered_address", "Console", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	auto *consoles = obs_properties_add_list(list, "discovered_address", "Console or IPv4 address",
+						OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
+	obs_property_set_modified_callback2(consoles, changed, user);
 	if (user)
 		list_consoles(consoles, static_cast<Source *>(user)->session);
-	obs_properties_add_text(list, "address", "Manual IPv4 address (overrides Console)", OBS_TEXT_DEFAULT);
-	obs_properties_add_button2(list, "discover", "Discover LAN consoles", click, user);
-	obs_properties_add_button2(list, "pair", "Pair with console", click, user);
-	obs_properties_add_button2(list, "wake", "Wake console", click, user);
-	obs_properties_add_button2(list, "connect", "Connect", click, user);
-	obs_properties_add_button2(list, "disconnect", "Disconnect", click, user);
-	auto *resolution = obs_properties_add_list(list, "resolution", "Requested resolution", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_properties_add_button2(list, "connection", "Discover consoles", click, user);
+
+	auto *enhancement = obs_properties_add_list(list, "vsr_mode", "RTX enhancement", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(enhancement, "Off", 0);
+	obs_property_list_add_int(enhancement, "Clean 1080p", 1080);
+	obs_property_list_add_int(enhancement, "1440p", 1440);
+	obs_property_list_add_int(enhancement, "4K", 2160);
+	obs_property_set_modified_callback2(enhancement, changed, user);
+	obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
+	obs_properties_add_text(list, "status", "Disconnected", OBS_TEXT_INFO);
+	obs_property_set_modified_callback2(obs_properties_add_bool(list, "advanced", "Show advanced settings"), changed, user);
+
+	auto *advanced = obs_properties_create();
+	obs_property_set_modified_callback2(obs_properties_add_text(advanced, "profile", "Credential profile", OBS_TEXT_DEFAULT), changed, user);
+	obs_properties_add_text(advanced, "controller_help", "For a controller connected to the console, use a separate capture account.", OBS_TEXT_INFO);
+	obs_properties_add_button2(advanced, "discover_again", "Refresh LAN discovery", click, user);
+	obs_properties_add_button2(advanced, "pair_again", "Pair console again", click, user);
+	obs_properties_add_button2(advanced, "wake", "Wake console", click, user);
+	auto *resolution = obs_properties_add_list(advanced, "resolution", "Requested resolution", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(resolution, "1080p", CHIAKI_VIDEO_RESOLUTION_PRESET_1080p);
 	obs_property_list_add_int(resolution, "720p", CHIAKI_VIDEO_RESOLUTION_PRESET_720p);
 	obs_property_list_add_int(resolution, "540p", CHIAKI_VIDEO_RESOLUTION_PRESET_540p);
 	obs_property_list_add_int(resolution, "360p", CHIAKI_VIDEO_RESOLUTION_PRESET_360p);
-	auto *fps = obs_properties_add_list(list, "fps", "Requested frame rate", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	auto *fps = obs_properties_add_list(advanced, "fps", "Requested frame rate", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(fps, "60 fps", 60);
 	obs_property_list_add_int(fps, "30 fps", 30);
-	obs_properties_add_int(list, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
-	obs_properties_add_bool(list, "hevc", "Prefer HEVC");
-	obs_properties_add_bool(list, "hardware", "Prefer D3D11 hardware decoding");
-	auto *enhancement = obs_properties_add_list(list, "vsr_mode", "RTX enhancement", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(enhancement, "Off", 0);
-	obs_property_list_add_int(enhancement, "Clean 1080p (1:1)", 1080);
-	obs_property_list_add_int(enhancement, "Enhance to 1440p", 1440);
-	obs_property_list_add_int(enhancement, "Enhance to 4K", 2160);
-	obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
-	const auto initial = user ? static_cast<Source *>(user)->session.status() : std::string("Disconnected");
-	obs_properties_add_text(list, "status", initial.c_str(), OBS_TEXT_INFO);
-	obs_properties_add_button2(list, "refresh", "Refresh status", click, user);
+	obs_properties_add_int(advanced, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
+	obs_properties_add_bool(advanced, "hevc", "Prefer HEVC");
+	obs_properties_add_bool(advanced, "hardware", "Prefer D3D11 hardware decoding");
+	obs_properties_add_group(list, "advanced_settings", "Advanced settings", OBS_GROUP_NORMAL, advanced);
+
+	if (user) {
+		auto &source = *static_cast<Source *>(user);
+		auto *settings = obs_source_get_settings(source.obs);
+		refresh(list, source, settings);
+		obs_data_release(settings);
+	}
 	return list;
 }
 

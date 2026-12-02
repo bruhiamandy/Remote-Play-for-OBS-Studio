@@ -25,6 +25,8 @@ public:
 	std::atomic<bool> hardware_output{};
 	std::atomic<VsrState> enhancement{VsrState::off};
 	std::atomic<uint64_t> presentation_drops{}, processing_us{}, queue_us{};
+	std::atomic<uint64_t> damaged_frames{}, fec_failures{};
+	std::atomic<bool> waiting_for_key{};
 
 private:
 	static bool video(uint8_t *data, size_t size, int32_t lost, bool recovered, void *user);

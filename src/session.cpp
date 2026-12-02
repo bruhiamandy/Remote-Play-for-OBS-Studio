@@ -48,6 +48,7 @@ void Session::command(Action action, StreamSettings settings, uint32_t pin, std:
 	{
 		std::lock_guard lock(mutex_);
 		request_.action = action;
+		phase_ = action == Action::connect ? Phase::connecting : Phase::working;
 		request_.settings = std::move(settings);
 		psn::erase(request_.redirect);
 		request_.redirect = std::move(redirect);
@@ -59,8 +60,24 @@ void Session::command(Action action, StreamSettings settings, uint32_t pin, std:
 
 void Session::set_status(std::string text)
 {
-	std::lock_guard lock(mutex_);
-	status_ = std::move(text);
+	{
+		std::lock_guard lock(mutex_);
+		status_ = std::move(text);
+	}
+	obs_source_update_properties(source_);
+}
+
+bool Session::paired(const std::string &profile)
+{
+	const auto name = psn::credential_name(profile);
+	PCREDENTIALW stored = nullptr;
+	if (name.empty() || !CredReadW(name.c_str(), CRED_TYPE_GENERIC, 0, &stored))
+		return false;
+	const bool valid = stored->CredentialBlobSize == sizeof(Credentials);
+	if (stored->CredentialBlob)
+		SecureZeroMemory(stored->CredentialBlob, stored->CredentialBlobSize);
+	CredFree(stored);
+	return valid;
 }
 
 std::vector<std::pair<std::string, std::string>> Session::discovered()
@@ -83,6 +100,8 @@ std::string Session::status()
 	       (codec_ == CHIAKI_CODEC_H265 ? "HEVC" : "H.264") + " • " + std::to_string(kbps) + " kbps average\n" +
 	       std::to_string(media_.received_frames.load()) + " decoded • " +
 	       std::to_string(media_.lost_frames.load()) + " lost • " +
+	       std::to_string(media_.damaged_frames.load()) + " damaged or waiting for keyframe • " +
+	       std::to_string(media_.fec_failures.load()) + " FEC failures\n" +
 	       (media_.hardware_output ? "D3D11 decode" : "software decode") + "\n" +
 	       std::to_string(media_.presentation_drops.load()) + " stale presentation frames • " +
 	       std::to_string(media_.queue_us.load()) + " µs latest queue delay\n" +
@@ -154,6 +173,12 @@ void Session::run()
 		}
 		psn::erase(request.redirect);
 		request.pin = 0;
+		{
+			std::lock_guard lock(mutex_);
+			if (revision_ == handled)
+				phase_ = Phase::idle;
+		}
+		obs_source_update_properties(source_);
 	}
 }
 
@@ -162,12 +187,19 @@ void Session::on_event(ChiakiEvent *event, void *user)
 	auto &self = *static_cast<Session *>(user);
 	switch (event->type) {
 	case CHIAKI_EVENT_CONNECTED:
+		self.connected_ = true;
 		self.set_status("Connected to console");
+		blog(LOG_INFO, "[obs-ps5-remoteplay] Console session connected");
 		break;
 	case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
 		self.needs_pin_ = true;
 		break;
+	case CHIAKI_EVENT_VIDEO_FEC_FAILURE:
+		++self.media_.fec_failures;
+		self.media_.waiting_for_key = true;
+		break;
 	case CHIAKI_EVENT_QUIT:
+		self.connected_ = false;
 		if (event->quit.reason != CHIAKI_QUIT_REASON_STOPPED)
 			self.set_status(chiaki_quit_reason_string(event->quit.reason));
 		self.quit_ = true;
@@ -179,6 +211,7 @@ void Session::on_event(ChiakiEvent *event, void *user)
 
 void Session::connect(const StreamSettings &settings, const Credentials &keys, uint64_t revision)
 {
+	ChiakiCodec preferred = settings.hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
 	for (int attempt = 0; attempt < 4; ++attempt) {
 		ChiakiConnectInfo info{};
 		info.ps5 = true;
@@ -187,14 +220,14 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 		std::memcpy(info.morning, keys.key, sizeof(info.morning));
 		chiaki_connect_video_profile_preset(&info.video_profile,
 			static_cast<ChiakiVideoResolutionPreset>(settings.resolution), static_cast<ChiakiVideoFPSPreset>(settings.fps));
-		info.video_profile.codec = settings.hevc && attempt == 0 ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
+		info.video_profile.codec = preferred;
 		if (settings.bitrate)
 			info.video_profile.bitrate = settings.bitrate;
 		info.video_profile_auto_downgrade = false;
 		info.enable_idr_on_fec_failure = true;
 		info.packet_loss_max = 0.05;
 		codec_ = info.video_profile.codec;
-		quit_ = needs_pin_ = false;
+		quit_ = needs_pin_ = connected_ = false;
 		set_status(attempt == 0 ? "Connecting" : "Reconnecting");
 		ChiakiSession session{};
 		const auto init = chiaki_session_init(&session, &info, &log_);
@@ -207,13 +240,32 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 			const bool media_ready = media_.start(source_, &log_, session, settings.hardware);
 			if (media_ready && !interrupted(revision, 0ms) && chiaki_session_start(&session) == CHIAKI_ERR_SUCCESS) {
 				started_ = os_gettime_ns();
-				while (!quit_ && !needs_pin_ && !interrupted(revision, 100ms)) {}
+				uint64_t last_idr = 0;
+				bool first_frame = true;
+				while (!quit_ && !needs_pin_ && !interrupted(revision, 100ms)) {
+					if (first_frame && media_.received_frames) {
+						first_frame = false;
+						blog(LOG_INFO, "[obs-ps5-remoteplay] Video %ux%u %s, %s",
+							media_.width.load(), media_.height.load(),
+							codec_ == CHIAKI_CODEC_H265 ? "HEVC" : "H.264",
+							media_.hardware_output ? "D3D11 decode" : "software decode");
+						obs_source_update_properties(source_);
+					}
+					const auto now = os_gettime_ns();
+					if (connected_ && media_.waiting_for_key && now - last_idr >= 1'000'000'000) {
+						last_idr = now;
+						chiaki_session_request_idr(&session);
+					}
+				}
 				chiaki_session_stop(&session);
 				chiaki_session_join(&session);
+				connected_ = false;
 			} else {
 				set_status("Failed to start session or decoder");
 			}
 			media_.stop();
+			if (!media_.received_frames)
+				preferred = CHIAKI_CODEC_H264;
 			chiaki_session_fini(&session);
 			SecureZeroMemory(&session, sizeof(session));
 			started_ = 0;

@@ -22,6 +22,7 @@ struct StreamSettings {
 };
 
 enum class Action { disconnect, connect, pair, scan, wake, sign_in };
+enum class Phase { idle, working, connecting };
 
 class Session {
 public:
@@ -30,6 +31,8 @@ public:
 
 	void command(Action action, StreamSettings settings = {}, uint32_t pin = 0, std::string redirect = {});
 	std::string status();
+	Phase phase() const { return phase_; }
+	static bool paired(const std::string &profile);
 	void set_vsr(unsigned height, unsigned quality) { media_.set_vsr(height, quality); }
 	std::vector<std::pair<std::string, std::string>> discovered();
 
@@ -68,7 +71,9 @@ private:
 	obs_source_t *source_;
 	ChiakiLog log_{};
 	Media media_;
+	std::atomic<Phase> phase_{Phase::idle};
 	std::atomic<bool> quit_{};
+	std::atomic<bool> connected_{};
 	std::atomic<bool> needs_pin_{};
 	std::atomic<ChiakiCodec> codec_{CHIAKI_CODEC_H264};
 	std::atomic<uint64_t> started_{};

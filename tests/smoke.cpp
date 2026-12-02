@@ -27,18 +27,11 @@ int main(int argc, char **argv)
 			break;
 		}
 		auto *properties = obs_source_properties(source);
-		auto *connect = obs_properties_get(properties, "connect");
-		auto *refresh = obs_properties_get(properties, "refresh");
-		auto *label = obs_properties_get(properties, "status");
-		passed = obs_property_button_clicked(connect, source);
-		bool handled = false;
-		for (int attempt = 0; passed && attempt < 50 && !handled; ++attempt) {
-			std::this_thread::sleep_for(10ms);
-			obs_property_button_clicked(refresh, source);
-			handled = std::strstr(obs_property_description(label), "Enter a console IPv4 address");
-		}
+		auto *connection = obs_properties_get(properties, "connection");
+		passed = connection && std::strcmp(obs_property_description(connection), "Discover consoles") == 0;
 		// Interrupt discovery immediately while OBS destroys the source asynchronously.
-		passed = passed && handled && obs_property_button_clicked(obs_properties_get(properties, "discover"), source);
+		passed = passed && obs_property_button_clicked(connection, source) &&
+			 std::strcmp(obs_property_description(connection), "Cancel") == 0;
 		obs_properties_destroy(properties);
 		obs_source_release(source);
 		obs_wait_for_destroy_queue();
