@@ -76,14 +76,19 @@ std::string Session::status()
 	const auto height = media_.height.load();
 	const auto start = started_.load();
 	if (!width || !height || !start)
-		return status_;
+		return status_ + "\n" + vsr_status(media_.enhancement);
 	const auto seconds = std::max(0.001, static_cast<double>(os_gettime_ns() - start) / 1e9);
 	const auto kbps = static_cast<unsigned>(static_cast<double>(media_.received_bytes.load()) * 0.008 / seconds);
 	return status_ + "\nReceived " + std::to_string(width) + " × " + std::to_string(height) + " " +
 	       (codec_ == CHIAKI_CODEC_H265 ? "HEVC" : "H.264") + " • " + std::to_string(kbps) + " kbps average\n" +
 	       std::to_string(media_.received_frames.load()) + " decoded • " +
 	       std::to_string(media_.lost_frames.load()) + " lost • " +
-	       (media_.hardware_output ? "D3D11 decode" : "software decode");
+	       (media_.hardware_output ? "D3D11 decode" : "software decode") + "\n" +
+	       std::to_string(media_.presentation_drops.load()) + " stale presentation frames • " +
+	       std::to_string(media_.queue_us.load()) + " µs latest queue delay\n" +
+	       std::to_string(media_.output_width.load()) + " × " + std::to_string(media_.output_height.load()) +
+	       " output • " + vsr_status(media_.enhancement) +
+	       (media_.enhancement == VsrState::active ? " • " + std::to_string(media_.processing_us.load()) + " µs latest processing" : "");
 }
 
 bool Session::interrupted(uint64_t revision, std::chrono::milliseconds timeout)

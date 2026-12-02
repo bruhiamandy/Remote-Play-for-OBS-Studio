@@ -5,25 +5,44 @@
 #include <chiaki/session.h>
 #include <chiaki/ffmpegdecoder.h>
 #include <chiaki/opusdecoder.h>
+#include "vsr.hpp"
 
 #include <atomic>
 #include <cstdint>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 class Media {
 public:
 	~Media();
 	bool start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, bool hardware);
 	void stop();
+	void set_vsr(unsigned height, unsigned quality);
 
-	std::atomic<unsigned> width{}, height{};
+	std::atomic<unsigned> width{}, height{}, output_width{}, output_height{};
 	std::atomic<uint64_t> received_bytes{}, received_frames{}, lost_frames{};
 	std::atomic<bool> hardware_output{};
+	std::atomic<VsrState> enhancement{VsrState::off};
+	std::atomic<uint64_t> presentation_drops{}, processing_us{}, queue_us{};
 
 private:
 	static bool video(uint8_t *data, size_t size, int32_t lost, bool recovered, void *user);
 	static void frame_ready(ChiakiFfmpegDecoder *decoder, void *user);
 	static void audio_format(uint32_t channels, uint32_t rate, void *user);
 	static void audio_frame(int16_t *data, size_t samples, void *user);
+
+	void present();
+	void submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode);
+
+	std::atomic<unsigned> vsr_mode_{};
+	std::atomic<unsigned> vsr_quality_{2};
+	std::mutex presentation_mutex_;
+	std::condition_variable presentation_ready_;
+	std::thread presentation_;
+	AVFrame *latest_{};
+	uint64_t latest_stamp_{};
+	bool presenting_{};
 
 	obs_source_t *source_{};
 	ChiakiFfmpegDecoder decoder_{};

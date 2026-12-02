@@ -30,6 +30,7 @@ public:
 
 	void command(Action action, StreamSettings settings = {}, uint32_t pin = 0, std::string redirect = {});
 	std::string status();
+	void set_vsr(unsigned height, unsigned quality) { media_.set_vsr(height, quality); }
 	std::vector<std::pair<std::string, std::string>> discovered();
 
 private:

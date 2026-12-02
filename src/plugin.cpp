@@ -27,11 +27,19 @@ const char *name(void *)
 	return "PlayStation Remote Play";
 }
 
-void *create(obs_data_t *, obs_source_t *source)
+void update(void *user, obs_data_t *settings)
+{
+	auto &source = *static_cast<Source *>(user);
+	source.session.set_vsr(static_cast<unsigned>(obs_data_get_int(settings, "vsr_mode")),
+			       static_cast<unsigned>(obs_data_get_int(settings, "vsr_quality")));
+}
+
+void *create(obs_data_t *settings, obs_source_t *source)
 {
 	try {
 		auto instance = std::make_unique<Source>(source);
 		obs_source_set_async_unbuffered(source, true);
+		update(instance.get(), settings);
 		return instance.release();
 	} catch (...) {
 		blog(LOG_ERROR, "[obs-ps5-remoteplay] Could not create source");
@@ -51,6 +59,7 @@ void defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "fps", 60);
 	obs_data_set_default_bool(settings, "hevc", true);
 	obs_data_set_default_bool(settings, "hardware", true);
+	obs_data_set_default_int(settings, "vsr_quality", 2);
 }
 
 StreamSettings stream_settings(Source &source)
@@ -217,6 +226,12 @@ obs_properties_t *properties(void *user)
 	obs_properties_add_int(list, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
 	obs_properties_add_bool(list, "hevc", "Prefer HEVC");
 	obs_properties_add_bool(list, "hardware", "Prefer D3D11 hardware decoding");
+	auto *enhancement = obs_properties_add_list(list, "vsr_mode", "RTX enhancement", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(enhancement, "Off", 0);
+	obs_property_list_add_int(enhancement, "Clean 1080p (1:1)", 1080);
+	obs_property_list_add_int(enhancement, "Enhance to 1440p", 1440);
+	obs_property_list_add_int(enhancement, "Enhance to 4K", 2160);
+	obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
 	const auto initial = user ? static_cast<Source *>(user)->session.status() : std::string("Disconnected");
 	obs_properties_add_text(list, "status", initial.c_str(), OBS_TEXT_INFO);
 	obs_properties_add_button2(list, "refresh", "Refresh status", click, user);
@@ -236,6 +251,7 @@ bool obs_module_load()
 	source_info.get_name = name;
 	source_info.create = create;
 	source_info.destroy = destroy;
+	source_info.update = update;
 	source_info.get_defaults = defaults;
 	source_info.get_properties = properties;
 	obs_register_source(&source_info);
