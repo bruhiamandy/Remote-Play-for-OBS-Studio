@@ -19,12 +19,66 @@ std::wstring environment(const wchar_t *name)
 	return value;
 }
 
-VsrState check_components(const std::filesystem::path &adapter, const std::filesystem::path &runtime)
+std::filesystem::path obs_install_root()
+{
+	std::wstring executable(32768, L'\0');
+	const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+	if (!length || length >= executable.size())
+		return {};
+	executable.resize(length);
+
+	const auto architecture = std::filesystem::path(executable).parent_path();
+	const auto bin = architecture.parent_path();
+	// OBS runs from <install>/bin/64bit for both standard and portable installs.
+	if (_wcsicmp(architecture.filename().c_str(), L"64bit") != 0 || _wcsicmp(bin.filename().c_str(), L"bin") != 0)
+		return {};
+	return bin.parent_path();
+}
+
+bool has_file(const std::filesystem::path &file)
 {
 	std::error_code error;
-	if (!adapter.is_absolute() || !std::filesystem::is_regular_file(adapter, error))
+	return file.is_absolute() && std::filesystem::is_regular_file(file, error);
+}
+
+struct Components {
+	std::filesystem::path adapter;
+	std::filesystem::path runtime;
+};
+
+Components find_components()
+{
+	Components paths{environment(L"REMOTEREC_VSR_ADAPTER"), environment(L"REMOTEREC_VSR_RUNTIME")};
+	if (!paths.adapter.empty() && !paths.runtime.empty())
+		return paths;
+
+	static const auto root = obs_install_root();
+	if (root.empty())
+		return paths;
+	const auto local = root / L"rtx";
+	if (paths.runtime.empty()) {
+		const std::filesystem::path sdk_release(L"bin/Windows/x64/rel");
+		for (const auto &candidate : {local, root / L"RTX_Video_SDK_v1.1.0" / sdk_release,
+					     root / L"rtx-video" / sdk_release, local / sdk_release, root / sdk_release}) {
+			if (has_file(candidate / L"nvngx_vsr.dll")) {
+				paths.runtime = candidate;
+				break;
+			}
+		}
+	}
+	if (paths.adapter.empty()) {
+		paths.adapter = local / L"remoterec-vsr.dll";
+		if (!has_file(paths.adapter) && paths.runtime.is_absolute())
+			paths.adapter = paths.runtime / L"remoterec-vsr.dll";
+	}
+	return paths;
+}
+
+VsrState check_components(const Components &paths)
+{
+	if (!has_file(paths.adapter))
 		return VsrState::adapter_missing;
-	if (!runtime.is_absolute() || !std::filesystem::is_regular_file(runtime / L"nvngx_vsr.dll", error))
+	if (!has_file(paths.runtime / L"nvngx_vsr.dll"))
 		return VsrState::runtime_missing;
 	return VsrState::waiting;
 }
@@ -46,8 +100,7 @@ VsrState translate(int result)
 
 bool vsr_components_present()
 {
-	return check_components(environment(L"REMOTEREC_VSR_ADAPTER"),
-				environment(L"REMOTEREC_VSR_RUNTIME")) == VsrState::waiting;
+	return check_components(find_components()) == VsrState::waiting;
 }
 
 const char *vsr_status(VsrState state)
@@ -88,13 +141,13 @@ void Vsr::reset()
 
 VsrState Vsr::start()
 {
-	const std::filesystem::path adapter(environment(L"REMOTEREC_VSR_ADAPTER"));
-	const std::filesystem::path runtime(environment(L"REMOTEREC_VSR_RUNTIME"));
-	const auto availability = check_components(adapter, runtime);
+	const auto paths = find_components();
+	const auto availability = check_components(paths);
 	if (availability != VsrState::waiting)
 		return availability;
 
-	module_ = LoadLibraryExW(adapter.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	module_ = LoadLibraryExW(paths.adapter.c_str(), nullptr,
+				 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 	if (!module_)
 		return VsrState::adapter_missing;
 
@@ -107,7 +160,7 @@ VsrState Vsr::start()
 		return VsrState::adapter_missing;
 
 	const auto cache = std::filesystem::temp_directory_path() / L"RemoteRec-NGX";
-	return translate(api_->create(runtime.c_str(), cache.c_str(), &instance_));
+	return translate(api_->create(paths.runtime.c_str(), cache.c_str(), &instance_));
 }
 
 VsrState Vsr::process(const AVFrame &frame, unsigned width, unsigned height, unsigned quality)
