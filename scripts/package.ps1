@@ -11,6 +11,7 @@ $deps = Join-Path $repo '.deps'
 if (-not $MsysRoot) { $MsysRoot = Join-Path $deps 'msys64' }
 $cmake = Join-Path $MsysRoot 'mingw64/bin/cmake.exe'
 $build = Join-Path $repo 'build'
+$version = (Get-Content -LiteralPath (Join-Path $build 'plugin-version.txt') -Raw).Trim()
 $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist 'release'
 $licenseDir = Join-Path $stage 'licenses'
@@ -38,6 +39,6 @@ foreach ($component in 'libgcc','libwinpthread','openssl','libevent','json-c','m
 if ($Notes) {
     Copy-Item -LiteralPath $Notes -Destination (Join-Path $stage 'INSTALL.txt') -Force
 }
-$archive = Join-Path $dist 'obs-ps5-remoteplay-0.1.0-win-x64.zip'
+$archive = Join-Path $dist "obs-ps5-remoteplay-$version-win-x64.zip"
 tar.exe -acf $archive -C $stage .
 Get-FileHash -LiteralPath $archive

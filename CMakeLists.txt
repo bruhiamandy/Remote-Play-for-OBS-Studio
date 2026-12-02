@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
-project(obs-ps5-remoteplay VERSION 0.1.0 LANGUAGES C CXX)
+project(obs-ps5-remoteplay VERSION 1.1.1 LANGUAGES C CXX)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/plugin-version.txt" CONTENT "${PROJECT_VERSION}\n")
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
   message(FATAL_ERROR "The plugin targets Windows x64")
@@ -53,6 +54,7 @@ add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.c
 set_target_properties(obs-ps5-remoteplay PROPERTIES PREFIX "")
 target_compile_features(obs-ps5-remoteplay PRIVATE cxx_std_20)
 target_compile_definitions(obs-ps5-remoteplay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_definitions(obs-ps5-remoteplay PRIVATE REMOTEREC_VERSION="${PROJECT_VERSION}")
 target_include_directories(obs-ps5-remoteplay SYSTEM PRIVATE
   "${OBS_SOURCE}/libobs" "${OBS_SOURCE}/frontend/api" "${CMAKE_CURRENT_BINARY_DIR}" "${FFMPEG_ROOT}/include")
 target_link_libraries(obs-ps5-remoteplay PRIVATE chiaki-lib

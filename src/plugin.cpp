@@ -379,6 +379,6 @@ bool obs_module_load()
 	source_info.get_defaults = defaults;
 	source_info.get_properties = properties;
 	obs_register_source(&source_info);
-	blog(LOG_INFO, "[obs-ps5-remoteplay] Registered PlayStation Remote Play");
+	blog(LOG_INFO, "[obs-ps5-remoteplay] Registered PlayStation Remote Play " REMOTEREC_VERSION);
 	return true;
 }
