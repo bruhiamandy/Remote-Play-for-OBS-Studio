@@ -19,6 +19,7 @@ struct StreamSettings {
 	int bitrate = 0;
 	bool hevc = true;
 	bool hardware = true;
+	bool frame_generation = false;
 	bool allow_psn = false;
 	std::string psn_console;
 };

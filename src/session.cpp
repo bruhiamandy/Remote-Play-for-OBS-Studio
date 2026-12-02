@@ -109,7 +109,10 @@ std::string Session::status()
 	       std::to_string(media_.queue_us.load()) + " µs latest queue delay\n" +
 	       std::to_string(media_.output_width.load()) + " × " + std::to_string(media_.output_height.load()) +
 	       " output • " + vsr_status(media_.enhancement) +
-	       (media_.enhancement == VsrState::active ? " • " + std::to_string(media_.processing_us.load()) + " µs latest processing" : "");
+	       (media_.enhancement == VsrState::active ? " • " + std::to_string(media_.processing_us.load()) + " µs latest processing" : "") +
+	       (media_.frame_generation_failed ? "\n2× Frame Generation unavailable • showing original frames" :
+		media_.frame_generation_enabled ? "\n2× Frame Generation • " +
+			std::to_string(media_.generated_frames.load()) + " generated" : "");
 }
 
 bool Session::interrupted(uint64_t revision, std::chrono::milliseconds timeout)
@@ -327,7 +330,7 @@ void Session::connect(const StreamSettings &settings, const Credentials *keys, u
 			set_status("Session initialization failed");
 		} else {
 			chiaki_session_set_event_cb(&session, on_event, this);
-			const bool media_ready = media_.start(source_, &log_, session, settings.hardware);
+			const bool media_ready = media_.start(source_, &log_, session, settings.hardware, settings.frame_generation);
 			if (media_ready && !interrupted(revision, 0ms) && chiaki_session_start(&session) == CHIAKI_ERR_SUCCESS) {
 				started_ = os_gettime_ns();
 				uint64_t last_idr = 0;

@@ -6,6 +6,7 @@
 #include <chiaki/ffmpegdecoder.h>
 #include <chiaki/opusdecoder.h>
 #include "vsr.hpp"
+#include "frame-generation.hpp"
 
 #include <atomic>
 #include <array>
@@ -17,7 +18,7 @@
 class Media {
 public:
 	~Media();
-	bool start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, bool hardware);
+	bool start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, bool hardware, bool frame_generation);
 	void stop();
 	void set_vsr(unsigned height, unsigned quality);
 
@@ -28,6 +29,8 @@ public:
 	std::atomic<uint64_t> presentation_drops{}, processing_us{}, queue_us{};
 	std::atomic<uint64_t> damaged_frames{}, fec_failures{};
 	std::atomic<bool> waiting_for_key{};
+	std::atomic<bool> frame_generation_enabled{}, frame_generation_failed{};
+	std::atomic<uint64_t> generated_frames{};
 
 private:
 	static bool video(uint8_t *data, size_t size, int32_t lost, bool recovered, void *user);
@@ -36,7 +39,7 @@ private:
 	static void audio_frame(int16_t *data, size_t samples, void *user);
 
 	void present();
-	void submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode);
+	void submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode, FrameGeneration &framegen);
 
 	std::atomic<unsigned> vsr_mode_{};
 	std::atomic<unsigned> vsr_quality_{2};

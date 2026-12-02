@@ -3,7 +3,8 @@ param(
     [string]$MsysRoot,
     [string]$ObsRoot = 'C:/Program Files/obs-studio',
     [string]$RtxSdkRoot,
-    [string]$RtxGenerator = 'Visual Studio 18 2026'
+    [string]$RtxGenerator = 'Visual Studio 18 2026',
+    [string]$VfxSdkRoot
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -63,5 +64,10 @@ $build = Join-Path $repo 'build'
 if ($RtxSdkRoot) {
     $adapter = Join-Path $build 'rtx'
     & $cmake -S (Join-Path $repo 'rtx') -B $adapter -G $RtxGenerator -A x64 "-DRTX_VIDEO_SDK=$RtxSdkRoot"
+    & $cmake --build $adapter --config Release
+}
+if ($VfxSdkRoot) {
+    $adapter = Join-Path $build 'framegen'
+    & $cmake -S (Join-Path $repo 'framegen') -B $adapter -G $RtxGenerator -A x64 "-DVFX_SDK_ROOT=$VfxSdkRoot"
     & $cmake --build $adapter --config Release
 }

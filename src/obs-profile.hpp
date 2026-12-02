@@ -3,5 +3,6 @@
 
 namespace obs_profile {
 int source_fps();
+bool supports_frame_generation();
 int streaming_bitrate_kbps();
 }

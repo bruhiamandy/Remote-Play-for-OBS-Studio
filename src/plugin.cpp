@@ -221,6 +221,8 @@ void refresh(obs_properties_t *properties, Source &source, obs_data_t *settings)
 		obs_property_set_visible(quality, obs_data_get_int(settings, "vsr_mode") != 0);
 
 	const bool idle = source.session.phase() == Phase::idle;
+	if (auto *framegen = obs_properties_get(properties, "frame_generation"))
+		obs_property_set_enabled(framegen, idle && obs_profile::supports_frame_generation());
 	obs_property_set_enabled(obs_properties_get(properties, "discover_again"), idle);
 	obs_property_set_enabled(obs_properties_get(properties, "pair_again"), idle && !stream.address.empty());
 	obs_property_set_enabled(obs_properties_get(properties, "wake"), step == Step::connect);
@@ -282,7 +284,11 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 			pair(source, stream);
 			break;
 		case Step::connect:
-			if (!stream.fps)
+			stream.frame_generation = obs_data_get_bool(settings, "frame_generation") &&
+						   obs_profile::supports_frame_generation() && frame_generation_available();
+			if (stream.frame_generation)
+				stream.fps = 30;
+			else if (!stream.fps)
 				stream.fps = obs_profile::source_fps();
 			if (!stream.bitrate)
 				stream.bitrate = obs_profile::streaming_bitrate_kbps();
@@ -319,6 +325,12 @@ obs_properties_t *properties(void *user)
 		obs_property_set_modified_callback2(enhancement, changed, user);
 		auto *quality = obs_properties_add_int(list, "vsr_quality", "RTX VSR quality", 1, 4, 1);
 		obs_property_set_visible(quality, false);
+	}
+	if (frame_generation_available()) {
+		auto *framegen = obs_properties_add_bool(list, "frame_generation", "2× Frame Generation");
+		obs_property_set_enabled(framegen, obs_profile::supports_frame_generation());
+		obs_property_set_long_description(framegen,
+			"Set OBS video to 60 FPS and reconnect. Requests 30 FPS from the PS5 and interpolates to 60 FPS.");
 	}
 	obs_properties_add_text(list, "status", "Disconnected", OBS_TEXT_INFO);
 	obs_property_set_modified_callback2(obs_properties_add_bool(list, "advanced", "Show advanced settings"), changed, user);

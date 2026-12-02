@@ -1,45 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "vsr.hpp"
+#include "obs-paths.hpp"
 
 #include <cstring>
-#include <filesystem>
-#include <string>
 
 namespace {
-std::wstring environment(const wchar_t *name)
-{
-	const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
-	if (!size)
-		return {};
-	std::wstring value(size, L'\0');
-	const DWORD actual = GetEnvironmentVariableW(name, value.data(), size);
-	if (!actual || actual >= size)
-		return {};
-	value.resize(actual);
-	return value;
-}
-
-std::filesystem::path obs_install_root()
-{
-	std::wstring executable(32768, L'\0');
-	const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-	if (!length || length >= executable.size())
-		return {};
-	executable.resize(length);
-
-	const auto architecture = std::filesystem::path(executable).parent_path();
-	const auto bin = architecture.parent_path();
-	// OBS runs from <install>/bin/64bit for both standard and portable installs.
-	if (_wcsicmp(architecture.filename().c_str(), L"64bit") != 0 || _wcsicmp(bin.filename().c_str(), L"bin") != 0)
-		return {};
-	return bin.parent_path();
-}
-
-bool has_file(const std::filesystem::path &file)
-{
-	std::error_code error;
-	return file.is_absolute() && std::filesystem::is_regular_file(file, error);
-}
+using obs_paths::environment;
+using obs_paths::has_file;
 
 struct Components {
 	std::filesystem::path adapter;
@@ -52,10 +19,8 @@ Components find_components()
 	if (!paths.adapter.empty() && !paths.runtime.empty())
 		return paths;
 
-	static const auto install_root = obs_install_root();
-	const std::filesystem::path program_data(environment(L"ProgramData"));
-	const auto shared_root = program_data.is_absolute() ? program_data / L"obs-studio" : std::filesystem::path{};
-	const auto roots = {install_root, shared_root};
+	static const auto install_root = obs_paths::install_root();
+	const auto roots = {install_root, obs_paths::shared_root()};
 	if (paths.runtime.empty()) {
 		const std::filesystem::path sdk_release(L"bin/Windows/x64/rel");
 		for (const auto &root : roots) {

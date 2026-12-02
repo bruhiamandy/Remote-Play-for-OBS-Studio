@@ -40,6 +40,7 @@ int main(int argc, char **argv)
 		auto *quality = obs_properties_get(properties, "vsr_quality");
 		passed = connection && obs_source_async_decoupled(source) == fast_monitor &&
 			 std::strcmp(obs_property_description(connection), "Discover consoles") == 0 &&
+			 !obs_properties_get(properties, "frame_generation") &&
 			 (expect_vsr ? enhancement && obs_property_visible(enhancement) && quality &&
 					       obs_property_visible(quality) == fast_monitor
 				     : !enhancement && !quality);

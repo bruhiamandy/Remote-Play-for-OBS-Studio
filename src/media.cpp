@@ -13,7 +13,7 @@ Media::~Media()
 	stop();
 }
 
-bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, bool hardware)
+bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, bool hardware, bool frame_generation)
 {
 	source_ = source;
 	const auto &profile = session.connect_info.video_profile;
@@ -34,6 +34,12 @@ bool Media::start(obs_source_t *source, ChiakiLog *log, ChiakiSession &session, 
 	presentation_drops = processing_us = queue_us = 0;
 	damaged_frames = fec_failures = 0;
 	waiting_for_key = false;
+	frame_generation_enabled = frame_generation;
+	frame_generation_failed = false;
+	generated_frames = 0;
+	// OBS would discard one frame from each pair in unbuffered mode.
+	if (frame_generation)
+		obs_source_set_async_unbuffered(source, false);
 	received_bytes = received_frames = lost_frames = 0;
 	hardware_output = false;
 	channels_ = rate_ = 0;
@@ -64,6 +70,8 @@ void Media::stop()
 	presentation_ready_.notify_one();
 	if (presentation_.joinable())
 		presentation_.join();
+	if (frame_generation_enabled.exchange(false))
+		obs_source_set_async_unbuffered(source_, true);
 	chiaki_opus_decoder_fini(&opus_);
 	chiaki_ffmpeg_decoder_fini(&decoder_);
 	initialized_ = false;
@@ -137,6 +145,7 @@ void Media::set_vsr(unsigned height, unsigned quality)
 void Media::present()
 {
 	Vsr vsr;
+	FrameGeneration framegen;
 	unsigned last_mode = 0;
 	for (;;) {
 		AVFrame *frame = nullptr;
@@ -157,11 +166,11 @@ void Media::present()
 			av_frame_free(&frame);
 			continue;
 		}
-		submit(frame, stamp, vsr, last_mode);
+		submit(frame, stamp, vsr, last_mode, framegen);
 	}
 }
 
-void Media::submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode)
+void Media::submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode, FrameGeneration &framegen)
 {
 	const bool hardware = frame->format == AV_PIX_FMT_D3D11;
 	if (hardware) {
@@ -252,6 +261,19 @@ void Media::submit(AVFrame *frame, uint64_t stamp, Vsr &vsr, unsigned &last_mode
 	}
 	output_width = output.width;
 	output_height = output.height;
+	if (frame_generation_enabled) {
+		const auto discontinuities = presentation_drops.load() + damaged_frames.load() + lost_frames.load();
+		if (framegen.submit(source_, output, *frame, discontinuities)) {
+			generated_frames = framegen.generated();
+			av_frame_free(&frame);
+			return;
+		}
+		framegen.flush(source_);
+		frame_generation_failed = true;
+		frame_generation_enabled = false;
+		obs_source_set_async_unbuffered(source_, true);
+		blog(LOG_WARNING, "[obs-ps5-remoteplay] 2x Frame Generation failed; using original frames");
+	}
 	obs_source_output_video(source_, &output);
 	av_frame_free(&frame);
 }

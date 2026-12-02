@@ -59,6 +59,16 @@ int source_fps()
 	return obs_get_video_info(&video) ? closest_fps(video.fps_num, video.fps_den) : 60;
 }
 
+bool supports_frame_generation()
+{
+	obs_video_info video{};
+	if (!obs_get_video_info(&video) || !video.fps_den)
+		return false;
+	const auto num = static_cast<uint64_t>(video.fps_num);
+	const auto den = static_cast<uint64_t>(video.fps_den);
+	return num == 60 * den || num * 1001 == 60'000 * den;
+}
+
 int streaming_bitrate_kbps()
 {
 	auto *config = obs_frontend_get_profile_config();
