@@ -9,6 +9,11 @@ set(RTX_VIDEO_SDK "" CACHE PATH "Extracted NVIDIA RTX Video SDK 1.1.0")
 if(NOT EXISTS "${RTX_VIDEO_SDK}/include/nvsdk_ngx_helpers_vsr.h")
   message(FATAL_ERROR "Set RTX_VIDEO_SDK to the extracted official NVIDIA RTX Video SDK 1.1.0")
 endif()
+file(STRINGS "${RTX_VIDEO_SDK}/include/nvsdk_ngx_defs.h" sdk_version
+  REGEX "^#define NVSDK_NGX_VERSION_API_MACRO 0x0000015 ")
+if(NOT sdk_version)
+  message(FATAL_ERROR "The RTX adapter is pinned to NVIDIA RTX Video SDK 1.1.0")
+endif()
 
 add_library(remoterec-vsr SHARED vsr.cpp)
 target_compile_features(remoterec-vsr PRIVATE cxx_std_17)

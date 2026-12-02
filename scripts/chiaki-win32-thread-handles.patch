@@ -1,0 +1,21 @@
+diff --git a/lib/src/thread.c b/lib/src/thread.c
+--- a/lib/src/thread.c
++++ b/lib/src/thread.c
+@@ -99,6 +99,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_join(ChiakiThread *thread, void **retv
+         return CHIAKI_ERR_THREAD;
+     if(retval)
+         *retval = thread->ret;
++	CloseHandle(thread->thread);
++	thread->thread = NULL;
+ #else
+     int r = pthread_join(thread->thread, retval);
+     if(r != 0)
+@@ -310,6 +312,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_timedjoin(ChiakiThread *thread, void *
+         return CHIAKI_ERR_THREAD;
+     if(retval)
+         *retval = thread->ret;
++	CloseHandle(thread->thread);
++	thread->thread = NULL;
+ #elif defined(__ANDROID__)
+     // Android Bionic lacks pthread_clockjoin_np/pthread_timedjoin_np.
+     // Use a helper thread + condvar to implement timed join portably.
