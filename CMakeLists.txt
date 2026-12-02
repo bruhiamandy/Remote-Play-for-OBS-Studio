@@ -38,7 +38,17 @@ foreach(feature IN ITEMS CURL_ZLIB USE_NGHTTP2 USE_LIBIDN2 CURL_USE_LIBPSL CURL_
 endforeach()
 add_subdirectory("${CHIAKI_SOURCE}" chiaki EXCLUDE_FROM_ALL)
 
-add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.cpp)
+# Reuse the pinned Chiaki-ng Remote Play OAuth client values without vendoring its Qt UI.
+file(STRINGS "${CHIAKI_SOURCE}/gui/include/psnaccountid.h" psn_client_values REGEX "static QString CLIENT_(ID|SECRET) = ")
+list(GET psn_client_values 0 psn_id_line)
+list(GET psn_client_values 1 psn_client_line)
+string(REGEX MATCH "\"([^\"]+)\"" psn_id "${psn_id_line}")
+set(psn_id "${CMAKE_MATCH_1}")
+string(REGEX MATCH "\"([^\"]+)\"" psn_client "${psn_client_line}")
+set(psn_client "${CMAKE_MATCH_1}")
+configure_file(cmake/psn-client.h.in psn-client.h @ONLY)
+
+add_library(obs-ps5-remoteplay MODULE src/plugin.cpp src/session.cpp src/media.cpp src/psn.cpp src/prompt.rc)
 set_target_properties(obs-ps5-remoteplay PROPERTIES PREFIX "")
 target_compile_features(obs-ps5-remoteplay PRIVATE cxx_std_20)
 target_compile_definitions(obs-ps5-remoteplay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -47,7 +57,7 @@ target_include_directories(obs-ps5-remoteplay SYSTEM PRIVATE
 target_link_libraries(obs-ps5-remoteplay PRIVATE chiaki-lib
   "${OBS_ROOT}/bin/64bit/obs.dll"
   "${FFMPEG_ROOT}/lib/avcodec.lib" "${FFMPEG_ROOT}/lib/avutil.lib"
-  credui crypt32 ws2_32)
+  shell32 crypt32 ws2_32)
 if(MINGW)
   target_compile_options(obs-ps5-remoteplay PRIVATE -Wall -Wextra -Wpedantic)
   target_link_options(obs-ps5-remoteplay PRIVATE -static-libgcc -static-libstdc++)

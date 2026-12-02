@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "session.hpp"
+#include "psn.hpp"
+#include "prompt.h"
 
 #include <obs-module.h>
 #include <windows.h>
-#include <wincred.h>
-#include <wincrypt.h>
+#include <shellapi.h>
 
 #include <charconv>
 #include <cstring>
@@ -57,6 +58,13 @@ StreamSettings stream_settings(Source &source)
 	auto *settings = obs_source_get_settings(source.obs);
 	StreamSettings result;
 	result.address = obs_data_get_string(settings, "address");
+	if (result.address.empty())
+		result.address = obs_data_get_string(settings, "discovered_address");
+	if (result.address.empty()) {
+		auto hosts = source.session.discovered();
+		if (hosts.size() == 1)
+			result.address = hosts.front().second;
+	}
 	result.profile = obs_data_get_string(settings, "profile");
 	result.resolution = static_cast<int>(obs_data_get_int(settings, "resolution"));
 	if (result.resolution < CHIAKI_VIDEO_RESOLUTION_PRESET_360p || result.resolution > CHIAKI_VIDEO_RESOLUTION_PRESET_1080p)
@@ -70,40 +78,83 @@ StreamSettings stream_settings(Source &source)
 	return result;
 }
 
-bool pair(Source &source)
+struct Prompt {
+	const wchar_t *message;
+	int limit;
+	std::string answer;
+};
+
+INT_PTR CALLBACK prompt_input(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	char account[CREDUI_MAX_USERNAME_LENGTH + 1]{};
-	char pin[CREDUI_MAX_PASSWORD_LENGTH + 1]{};
-	CREDUI_INFOA dialog{};
-	dialog.cbSize = sizeof(dialog);
-	dialog.hwndParent = GetActiveWindow();
-	dialog.pszCaptionText = "Pair PlayStation Remote Play";
-	dialog.pszMessageText = "Enter the 8-byte PSN account ID (Base64) as the username and the current Link Device PIN as the password.";
-	BOOL save = FALSE;
-	const auto result = CredUIPromptForCredentialsA(&dialog, "PlayStation Remote Play Pairing", nullptr, 0,
-		account, sizeof(account), pin, sizeof(pin), &save,
-		CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_DO_NOT_PERSIST |
-		CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_EXCLUDE_CERTIFICATES);
-	bool submitted = false;
-	if (result == NO_ERROR) {
-		uint8_t account_bytes[CHIAKI_PSN_ACCOUNT_ID_SIZE]{};
-		DWORD length = sizeof(account_bytes);
-		const char *end = pin + std::strlen(pin);
-		uint32_t pin_value{};
-		const auto parsed = std::from_chars(pin, end, pin_value);
-		if (end - pin == 8 && parsed.ec == std::errc{} && parsed.ptr == end &&
-		    CryptStringToBinaryA(account, 0, CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT, account_bytes, &length, nullptr, nullptr) &&
-		    length == sizeof(account_bytes)) {
-			source.session.command(Action::pair, stream_settings(source), account_bytes, pin_value);
-			submitted = true;
-		} else {
-			source.prompt_error = "Enter a Base64 PSN account ID and the eight digits shown in Link Device.";
-		}
-		SecureZeroMemory(account_bytes, sizeof(account_bytes));
+	if (message == WM_INITDIALOG) {
+		auto *prompt = reinterpret_cast<Prompt *>(lparam);
+		SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(prompt));
+		SetDlgItemTextW(dialog, IDC_PROMPT, prompt->message);
+		SendDlgItemMessageW(dialog, IDC_INPUT, EM_SETLIMITTEXT, prompt->limit, 0);
+		SetFocus(GetDlgItem(dialog, IDC_INPUT));
+		return FALSE;
 	}
-	SecureZeroMemory(account, sizeof(account));
-	SecureZeroMemory(pin, sizeof(pin));
-	return submitted;
+	if (message != WM_COMMAND)
+		return FALSE;
+	if (LOWORD(wparam) == IDOK) {
+		auto &prompt = *reinterpret_cast<Prompt *>(GetWindowLongPtrW(dialog, DWLP_USER));
+		char buffer[4097]{};
+		const int length = GetDlgItemTextA(dialog, IDC_INPUT, buffer, sizeof(buffer));
+		prompt.answer.assign(buffer, length);
+		SecureZeroMemory(buffer, sizeof(buffer));
+		SetDlgItemTextW(dialog, IDC_INPUT, L"");
+		EndDialog(dialog, IDOK);
+		return TRUE;
+	}
+	if (LOWORD(wparam) == IDCANCEL) {
+		EndDialog(dialog, IDCANCEL);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+std::string ask(const wchar_t *message, int limit)
+{
+	HMODULE module = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<const wchar_t *>(&prompt_input), &module))
+		return {};
+	Prompt prompt{message, limit, {}};
+	DialogBoxParamW(module, MAKEINTRESOURCEW(IDD_INPUT), GetActiveWindow(), prompt_input,
+			reinterpret_cast<LPARAM>(&prompt));
+	return std::move(prompt.answer);
+}
+
+void pair(Source &source, StreamSettings settings)
+{
+	psn::Account account;
+	if (settings.address.empty()) {
+		source.prompt_error = "Select a discovered PS5 or enter its IPv4 address.";
+		return;
+	}
+	if (!psn::get_account(settings.profile, account)) {
+		source.prompt_error = "Sign in to PlayStation and complete the sign-in before pairing.";
+		return;
+	}
+	auto pin = ask(L"On your PS5, open Settings → System → Remote Play → Link Device. Enter the eight-digit PIN.", 8);
+	if (!pin.empty()) {
+		const char *end = pin.data() + pin.size();
+		uint32_t value{};
+		const auto parsed = std::from_chars(pin.data(), end, value);
+		if (pin.size() == 8 && parsed.ec == std::errc{} && parsed.ptr == end)
+			source.session.command(Action::pair, std::move(settings), value);
+		else
+			source.prompt_error = "Enter all eight digits shown in Link Device.";
+	}
+	psn::erase(pin);
+}
+
+void list_consoles(obs_property_t *list, Session &session)
+{
+	obs_property_list_clear(list);
+	obs_property_list_add_string(list, "Select a console", "");
+	for (const auto &[name, address] : session.discovered())
+		obs_property_list_add_string(list, name.c_str(), address.c_str());
 }
 
 bool click(obs_properties_t *properties, obs_property_t *property, void *user)
@@ -115,13 +166,26 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 	if (button != "refresh") {
 		source.prompt_error.clear();
 		if (button == "pair") {
-			pair(source);
+			pair(source, stream_settings(source));
+		} else if (button == "sign_in") {
+			const auto url = psn::login_url();
+			if (url.empty() || reinterpret_cast<INT_PTR>(ShellExecuteA(GetActiveWindow(), "open", url.c_str(), nullptr,
+										  nullptr, SW_SHOWNORMAL)) <= 32)
+				source.prompt_error = "Could not open PlayStation sign-in.";
+			else
+				source.prompt_error = "Sign in in your browser. Copy the full redirect page address, then select Complete sign-in.";
+		} else if (button == "save_sign_in") {
+			auto url = ask(L"Paste the full address shown in your browser after PlayStation sign-in. "
+				       L"The redirect page can appear blank or show an error.", 4096);
+			if (!url.empty())
+				source.session.command(Action::sign_in, stream_settings(source), 0, std::move(url));
 		} else {
 			const auto action = button == "connect" ? Action::connect : button == "discover" ? Action::scan :
 				button == "wake" ? Action::wake : Action::disconnect;
 			source.session.command(action, stream_settings(source));
 		}
 	}
+	list_consoles(obs_properties_get(properties, "discovered_address"), source.session);
 	const auto status = source.prompt_error.empty() ? source.session.status() : source.prompt_error;
 	obs_property_set_description(obs_properties_get(properties, "status"), status.c_str());
 	return true;
@@ -131,7 +195,12 @@ obs_properties_t *properties(void *user)
 {
 	auto *list = obs_properties_create();
 	obs_properties_add_text(list, "profile", "Credential profile", OBS_TEXT_DEFAULT);
-	obs_properties_add_text(list, "address", "Console IPv4 address", OBS_TEXT_DEFAULT);
+	obs_properties_add_button2(list, "sign_in", "Sign in to PlayStation", click, user);
+	obs_properties_add_button2(list, "save_sign_in", "Complete sign-in", click, user);
+	auto *consoles = obs_properties_add_list(list, "discovered_address", "Console", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	if (user)
+		list_consoles(consoles, static_cast<Source *>(user)->session);
+	obs_properties_add_text(list, "address", "Manual IPv4 address (overrides Console)", OBS_TEXT_DEFAULT);
 	obs_properties_add_button2(list, "discover", "Discover LAN consoles", click, user);
 	obs_properties_add_button2(list, "pair", "Pair with console", click, user);
 	obs_properties_add_button2(list, "wake", "Wake console", click, user);

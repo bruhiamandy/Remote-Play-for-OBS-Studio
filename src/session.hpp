@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 struct StreamSettings {
 	std::string address;
@@ -20,21 +21,22 @@ struct StreamSettings {
 	bool hardware = true;
 };
 
-enum class Action { disconnect, connect, pair, scan, wake };
+enum class Action { disconnect, connect, pair, scan, wake, sign_in };
 
 class Session {
 public:
 	explicit Session(obs_source_t *source);
 	~Session();
 
-	void command(Action action, StreamSettings settings = {}, const uint8_t *account = nullptr, uint32_t pin = 0);
+	void command(Action action, StreamSettings settings = {}, uint32_t pin = 0, std::string redirect = {});
 	std::string status();
+	std::vector<std::pair<std::string, std::string>> discovered();
 
 private:
 	struct Request {
 		Action action = Action::disconnect;
 		StreamSettings settings;
-		uint8_t account[CHIAKI_PSN_ACCOUNT_ID_SIZE]{};
+		std::string redirect;
 		uint32_t pin{};
 	};
 	struct Credentials {
@@ -48,7 +50,7 @@ private:
 	};
 	struct Discovery {
 		std::mutex mutex;
-		std::string addresses;
+		std::vector<std::pair<std::string, std::string>> hosts;
 	};
 
 	void run();
@@ -75,5 +77,6 @@ private:
 	uint64_t revision_{};
 	bool closing_{};
 	std::string status_{"Disconnected"};
+	std::vector<std::pair<std::string, std::string>> discovered_;
 	std::thread worker_;
 };

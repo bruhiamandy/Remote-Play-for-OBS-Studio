@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "session.hpp"
+#include "psn.hpp"
 
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -14,14 +15,6 @@
 using namespace std::chrono_literals;
 
 namespace {
-std::wstring credential_name(const std::string &profile)
-{
-	if (profile.empty() || profile.size() > 64 ||
-	    profile.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
-		return {};
-	return L"obs-ps5-remoteplay/" + std::wstring(profile.begin(), profile.end());
-}
-
 bool local_address(const std::string &address)
 {
 	in_addr parsed{};
@@ -43,22 +36,21 @@ Session::~Session()
 	{
 		std::lock_guard lock(mutex_);
 		closing_ = true;
-		SecureZeroMemory(request_.account, sizeof(request_.account));
+		psn::erase(request_.redirect);
 		request_.pin = 0;
 	}
 	changed_.notify_all();
 	worker_.join();
 }
 
-void Session::command(Action action, StreamSettings settings, const uint8_t *account, uint32_t pin)
+void Session::command(Action action, StreamSettings settings, uint32_t pin, std::string redirect)
 {
 	{
 		std::lock_guard lock(mutex_);
 		request_.action = action;
 		request_.settings = std::move(settings);
-		SecureZeroMemory(request_.account, sizeof(request_.account));
-		if (account)
-			std::memcpy(request_.account, account, sizeof(request_.account));
+		psn::erase(request_.redirect);
+		request_.redirect = std::move(redirect);
 		request_.pin = pin;
 		++revision_;
 	}
@@ -69,6 +61,12 @@ void Session::set_status(std::string text)
 {
 	std::lock_guard lock(mutex_);
 	status_ = std::move(text);
+}
+
+std::vector<std::pair<std::string, std::string>> Session::discovered()
+{
+	std::lock_guard lock(mutex_);
+	return discovered_;
 }
 
 std::string Session::status()
@@ -105,8 +103,8 @@ void Session::run()
 			if (closing_)
 				return;
 			handled = revision_;
-			request = request_;
-			SecureZeroMemory(request_.account, sizeof(request_.account));
+			request = std::move(request_);
+			psn::erase(request_.redirect);
 			request_.pin = 0;
 		}
 
@@ -114,9 +112,18 @@ void Session::run()
 			set_status("Disconnected");
 		} else if (request.action == Action::scan) {
 			scan(handled);
+		} else if (request.action == Action::sign_in) {
+			psn::Account account;
+			set_status("Completing PlayStation sign-in");
+			const auto canceled = [&] { return interrupted(handled, 0ms); };
+			if (psn::authenticate(request.redirect, account, canceled) && !canceled() &&
+			    psn::save_account(request.settings.profile, account))
+				set_status("Signed in. Select your console and enter its Link Device PIN.");
+			else if (!canceled())
+				set_status("PlayStation sign-in failed. Open sign-in again and paste the full new redirect URL.");
 		} else if (!local_address(request.settings.address)) {
 			set_status("Enter a console IPv4 address or use Discover.");
-		} else if (auto name = credential_name(request.settings.profile); name.empty()) {
+		} else if (auto name = psn::credential_name(request.settings.profile); name.empty()) {
 			set_status("Use 1–64 letters, digits, underscores or hyphens for the profile name.");
 		} else if (request.action == Action::pair) {
 			pair(request, handled);
@@ -140,7 +147,7 @@ void Session::run()
 				connect(request.settings, keys, handled);
 			SecureZeroMemory(&keys, sizeof(keys));
 		}
-		SecureZeroMemory(request.account, sizeof(request.account));
+		psn::erase(request.redirect);
 		request.pin = 0;
 	}
 }
@@ -221,7 +228,7 @@ void Session::on_paired(ChiakiRegistEvent *event, void *user)
 	auto &pairing = *static_cast<Pairing *>(user);
 	switch (event->type) {
 	case CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS: {
-		auto name = credential_name(pairing.profile);
+		auto name = psn::credential_name(pairing.profile);
 		Credentials keys{};
 		std::memcpy(keys.registration, event->registered_host->rp_regist_key, sizeof(keys.registration));
 		std::memcpy(keys.key, event->registered_host->rp_key, sizeof(keys.key));
@@ -240,7 +247,7 @@ void Session::on_paired(ChiakiRegistEvent *event, void *user)
 		pairing.owner->set_status("Pairing canceled");
 		break;
 	default:
-		pairing.owner->set_status("Pairing failed. Check the PSN account ID and current pairing PIN.");
+		pairing.owner->set_status("Pairing failed. Check that the signed-in account matches the PS5 user and retry with a new Link Device PIN.");
 		break;
 	}
 	pairing.done = true;
@@ -252,7 +259,13 @@ void Session::pair(const Request &request, uint64_t revision)
 	info.target = CHIAKI_TARGET_PS5_1;
 	info.host = request.settings.address.c_str();
 	info.pin = request.pin;
-	std::memcpy(info.psn_account_id, request.account, sizeof(info.psn_account_id));
+	psn::Account account;
+	if (!psn::get_account(request.settings.profile, account)) {
+		set_status("Sign in to PlayStation before pairing.");
+		return;
+	}
+	static_assert(sizeof(account.id) == sizeof(info.psn_account_id));
+	std::memcpy(info.psn_account_id, &account.id, sizeof(info.psn_account_id));
 	ChiakiRegist registration{};
 	Pairing pairing{this, request.settings.profile};
 	set_status("Pairing with console");
@@ -275,9 +288,11 @@ void Session::on_discovered(ChiakiDiscoveryHost *host, void *user)
 		return;
 	auto &discovery = *static_cast<Discovery *>(user);
 	std::lock_guard lock(discovery.mutex);
-	const std::string entry = std::string(host->host_addr) + "\n";
-	if (discovery.addresses.size() < 512 && discovery.addresses.find(entry) == std::string::npos)
-		discovery.addresses += entry;
+	if (discovery.hosts.size() < 32 && std::none_of(discovery.hosts.begin(), discovery.hosts.end(),
+		[&](const auto &entry) { return entry.second == host->host_addr; })) {
+		const char *name = host->host_name && *host->host_name ? host->host_name : "PS5";
+		discovery.hosts.emplace_back(std::string(name) + " (" + host->host_addr + ")", host->host_addr);
+	}
 }
 
 void Session::scan(uint64_t revision)
@@ -303,7 +318,9 @@ void Session::scan(uint64_t revision)
 				break;
 		}
 		chiaki_discovery_thread_stop(&receiver);
-		set_status(found.addresses.empty() ? "No PS5 answered LAN discovery" : "PS5 addresses found\n" + found.addresses);
+		std::lock_guard lock(mutex_);
+		discovered_ = std::move(found.hosts);
+		status_ = discovered_.empty() ? "No PS5 answered LAN discovery" : "Select your PS5 from the discovered consoles.";
 	} else {
 		set_status("Could not start LAN discovery");
 	}

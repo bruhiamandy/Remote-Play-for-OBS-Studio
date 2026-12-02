@@ -1,0 +1,3 @@
+#pragma once
+#define REMOTEREC_PSN_ID "@psn_id@"
+#define REMOTEREC_PSN_CLIENT "@psn_client@"
