@@ -86,14 +86,25 @@ std::vector<std::pair<std::string, std::string>> Session::discovered()
 	return discovered_;
 }
 
+void Session::toggle_recording(const std::string &path)
+{
+	if (media_.recorder.active())
+		media_.recorder.stop();
+	else if (phase_ == Phase::connecting)
+		media_.recorder.start(path);
+}
+
 std::string Session::status()
 {
 	std::lock_guard lock(mutex_);
 	const auto width = media_.width.load();
 	const auto height = media_.height.load();
 	const auto start = started_.load();
+	auto recording = media_.recorder.status();
+	if (!recording.empty())
+		recording.insert(0, "\n");
 	if (!width || !height || !start)
-		return status_ + "\n" + vsr_status(media_.enhancement);
+		return status_ + "\n" + vsr_status(media_.enhancement) + recording;
 	const auto seconds = std::max(0.001, static_cast<double>(os_gettime_ns() - start) / 1e9);
 	const auto kbps = static_cast<unsigned>(static_cast<double>(media_.received_bytes.load()) * 0.008 / seconds);
 	return status_ + "\nReceived " + std::to_string(width) + " × " + std::to_string(height) + " " +
@@ -107,7 +118,7 @@ std::string Session::status()
 	       std::to_string(media_.queue_us.load()) + " µs latest queue delay\n" +
 	       std::to_string(media_.output_width.load()) + " × " + std::to_string(media_.output_height.load()) +
 	       " output • " + vsr_status(media_.enhancement) +
-	       (media_.enhancement == VsrState::active ? " • " + std::to_string(media_.processing_us.load()) + " µs latest processing" : "");
+	       (media_.enhancement == VsrState::active ? " • " + std::to_string(media_.processing_us.load()) + " µs latest processing" : "") + recording;
 }
 
 bool Session::interrupted(uint64_t revision, std::chrono::milliseconds timeout)
@@ -197,6 +208,7 @@ void Session::on_event(ChiakiEvent *event, void *user)
 	case CHIAKI_EVENT_VIDEO_FEC_FAILURE:
 		++self.media_.fec_failures;
 		self.media_.waiting_for_key = true;
+		self.media_.recorder.discontinuity();
 		break;
 	case CHIAKI_EVENT_QUIT:
 		self.connected_ = false;
@@ -242,6 +254,7 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 				started_ = os_gettime_ns();
 				uint64_t last_idr = 0;
 				bool first_frame = true;
+				std::string recording_status;
 				while (!quit_ && !needs_pin_ && !interrupted(revision, 100ms)) {
 					if (first_frame && media_.received_frames) {
 						first_frame = false;
@@ -251,8 +264,13 @@ void Session::connect(const StreamSettings &settings, const Credentials &keys, u
 							media_.hardware_output ? "D3D11 decode" : "software decode");
 						obs_source_update_properties(source_);
 					}
+					auto next_recording_status = media_.recorder.status();
+					if (recording_status != next_recording_status) {
+						recording_status = std::move(next_recording_status);
+						obs_source_update_properties(source_);
+					}
 					const auto now = os_gettime_ns();
-					if (connected_ && media_.waiting_for_key && now - last_idr >= 1'000'000'000) {
+					if (connected_ && (media_.waiting_for_key || media_.recorder.needs_keyframe()) && now - last_idr >= 1'000'000'000) {
 						last_idr = now;
 						chiaki_session_request_idr(&session);
 					}

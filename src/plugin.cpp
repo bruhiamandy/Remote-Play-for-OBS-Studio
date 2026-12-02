@@ -213,6 +213,10 @@ void refresh(obs_properties_t *properties, Source &source, obs_data_t *settings)
 	obs_property_set_enabled(obs_properties_get(properties, "discover_again"), idle);
 	obs_property_set_enabled(obs_properties_get(properties, "pair_again"), idle && !stream.address.empty());
 	obs_property_set_enabled(obs_properties_get(properties, "wake"), step == Step::connect);
+	auto *record = obs_properties_get(properties, "record_original");
+	const bool recording = source.session.recording();
+	obs_property_set_description(record, recording ? "Stop original recording" : "Start original recording");
+	obs_property_set_enabled(record, recording || source.session.phase() == Phase::connecting);
 	const auto status = source.prompt_error.empty() ? source.session.status() : source.prompt_error;
 	obs_property_set_description(obs_properties_get(properties, "status"), status.c_str());
 }
@@ -236,7 +240,9 @@ bool click(obs_properties_t *properties, obs_property_t *property, void *user)
 	auto stream = stream_settings(source, settings);
 	const std::string_view button = obs_property_name(property);
 	source.prompt_error.clear();
-	if (button == "wake") {
+	if (button == "record_original") {
+		source.session.toggle_recording(obs_data_get_string(settings, "record_folder"));
+	} else if (button == "wake") {
 		source.session.command(Action::wake, stream);
 	} else if (button == "discover_again") {
 		source.session.command(Action::scan);
@@ -321,6 +327,10 @@ obs_properties_t *properties(void *user)
 	obs_properties_add_int(advanced, "bitrate", "Requested bitrate (kbps, 0 = preset)", 0, 100000, 1);
 	obs_properties_add_bool(advanced, "hevc", "Prefer HEVC");
 	obs_properties_add_bool(advanced, "hardware", "Prefer D3D11 hardware decoding");
+	obs_properties_add_path(advanced, "record_folder", "Original MKV folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_button2(advanced, "record_original", "Start original recording", click, user);
+	obs_properties_add_text(advanced, "record_help",
+		"Original received Remote Play video and audio. Excludes RTX enhancement and OBS overlays.", OBS_TEXT_INFO);
 	obs_properties_add_group(list, "advanced_settings", "Advanced settings", OBS_GROUP_NORMAL, advanced);
 
 	if (user) {

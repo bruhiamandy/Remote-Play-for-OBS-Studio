@@ -6,6 +6,7 @@
 #include <chiaki/ffmpegdecoder.h>
 #include <chiaki/opusdecoder.h>
 #include "vsr.hpp"
+#include "recorder.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -27,10 +28,13 @@ public:
 	std::atomic<uint64_t> presentation_drops{}, processing_us{}, queue_us{};
 	std::atomic<uint64_t> damaged_frames{}, fec_failures{};
 	std::atomic<bool> waiting_for_key{};
+	Recorder recorder;
 
 private:
 	static bool video(uint8_t *data, size_t size, int32_t lost, bool recovered, void *user);
 	static void frame_ready(ChiakiFfmpegDecoder *decoder, void *user);
+	static void opus_header(ChiakiAudioHeader *header, void *user);
+	static void opus_packet(uint8_t *data, size_t size, void *user);
 	static void audio_format(uint32_t channels, uint32_t rate, void *user);
 	static void audio_frame(int16_t *data, size_t samples, void *user);
 
@@ -49,6 +53,9 @@ private:
 	obs_source_t *source_{};
 	ChiakiFfmpegDecoder decoder_{};
 	ChiakiOpusDecoder opus_{};
+	ChiakiAudioSink opus_sink_{};
+	const uint8_t *encoded_audio_{};
+	size_t encoded_audio_size_{};
 	bool initialized_{};
 	uint32_t channels_{}, rate_{};
 	uint64_t audio_origin_{}, audio_samples_{};
